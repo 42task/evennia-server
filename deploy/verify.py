@@ -4,7 +4,7 @@
 # ///
 """Verify /mud/ with Python 3.12 and websockets==15.0.1.
 
-Default mode only reads the release version and anonymous welcome/help text.
+Default mode checks the release, web client and anonymous welcome/help text.
 Use create and resume on a disposable, loopback-only CI deployment, sharing a
 new private --state file across the restart. Never archive that file.
 """
@@ -24,19 +24,40 @@ from websockets.exceptions import WebSocketException
 from websockets.sync.client import connect
 
 
-def check_version(base, expected):
+def fetch(base, path, content_types):
     client = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
     http_conn = client(base.hostname, base.port, timeout=10)
     try:
-        http_conn.request("GET", "/mud/version.json", headers={"Cache-Control": "no-cache"})
+        http_conn.request("GET", path, headers={"Cache-Control": "no-cache"})
         response = http_conn.getresponse()
         if response.status != 200:
-            raise RuntimeError(f"version.json 返回 HTTP {response.status}")
-        version = json.loads(response.read(65536))
-        if not isinstance(version, dict) or version.get("gitCommit") != expected:
-            raise RuntimeError("version.json 的 gitCommit 与预期版本不符")
+            raise RuntimeError(f"{path} 返回 HTTP {response.status}")
+        if response.headers.get_content_type() not in content_types:
+            raise RuntimeError(f"{path} 响应类型与预期不符")
+        return response.read(512 * 1024).decode("utf-8")
     finally:
         http_conn.close()
+
+
+def check_client(base, expected):
+    version = json.loads(fetch(base, "/mud/version.json", {"application/json"}))
+    if not isinstance(version, dict) or version.get("gitCommit") != expected:
+        raise RuntimeError("version.json 的 gitCommit 与预期版本不符")
+    # A parent application's HTML fallback can also return 200. Check both
+    # the client markup and that the proxy serves JavaScript at these paths.
+    page = fetch(base, "/mud/", {"text/html"})
+    if 'lang="zh-CN"' not in page or 'data-websocket-url="wss://g.4mr.cn/mud/ws"' not in page:
+        raise RuntimeError("中文网页或 WebSocket 地址与预期不符")
+    for script, marker in (
+        ("webclient/js/evennia.js", "Evennia"),
+        ("connection.js", "v1.evennia.com"),
+        ("client_zh.js", "主窗口"),
+    ):
+        path = "/mud/static/" + script
+        if f'src="{path}"' not in page or marker not in fetch(
+            base, path, {"application/javascript", "text/javascript"}
+        ):
+            raise RuntimeError(f"缺少客户端资源 {path}")
 
 
 def expect(ws, expected, command=None):
@@ -117,8 +138,8 @@ def main():
     elif args.state:
         parser.error("只读模式无需 --state")
 
-    check_version(base, args.commit)
-    print("镜像版本匹配。", flush=True)
+    check_client(base, args.commit)
+    print("镜像版本匹配。中文网页和客户端脚本检查通过。", flush=True)
     protocol = "wss" if base.scheme == "https" else "ws"
     with connect(
         f"{protocol}://{base.netloc}/mud/ws", origin=f"{base.scheme}://{base.netloc}",

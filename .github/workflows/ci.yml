@@ -76,7 +76,9 @@ jobs:
             if curl -fsS --max-time 8 https://g.4mr.cn/mud/version.json | jq -e --arg sha "$GITHUB_SHA" '.gitCommit == $sha' >/dev/null; then
               if python deploy/verify.py https://g.4mr.cn/mud/ --commit "$GITHUB_SHA"; then
                 curl -fsS --max-time 10 https://g.4mr.cn/health | jq -e '.ok'
-                curl -fsS --max-time 10 https://g.4mr.cn/gb -o /dev/null
+                for route in / /gb /dnd; do
+                  test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://g.4mr.cn$route")" = 200
+                done
                 exit 0
               fi
             fi
