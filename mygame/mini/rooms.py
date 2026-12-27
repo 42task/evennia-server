@@ -1,0 +1,132 @@
+"""Server-side views of the shared adventure. The Portal imports the input
+policy too, so importing this module must not load Evennia or the ORM.
+"""
+
+from math import isfinite
+
+
+_EXITS = frozenset((
+    "教学之旅", "离开教学", "重新开始", "返回大厅", "开始冒险",
+    "北边小路", "返回海崖", "进店", "出店", "踏上吊桥", "钻洞", "攀链",
+    "深渊吊桥", "穿过拱门", "残破门楼", "城堡一角", "荒芜庭院",
+    "内城墙下", "神殿遗迹", "走下石阶", "走上石阶",
+    "蓝鸟墓", "女骑手墓", "戴冠王后墓", "盾牌墓", "英雄墓", "返回前厅", "结束旅程",
+))
+_MOVES = tuple(
+    f"移动 {color}根 {direction}"
+    for color in "红蓝黄绿"
+    for direction in ("左右" if color in "红蓝" else "上下")
+)
+_COMMANDS = _EXITS.union(_MOVES, (
+    "看", "状态", "背包", "在线", "帮助", "提示", "对话",
+    "东", "西", "南", "北", "上", "下", "读 木牌", "看 古井", "爬树",
+    "看 掌柜", "看 武器桶", "取武器", "看 石棺", "看 方尖碑",
+    "摸索", "点燃 木片", "看 墙", "按按钮", "密道",
+    "格挡", "劈砍 幽灵", "刺击 幽灵",
+))
+
+
+def allowed_glasses_command(text):
+    """Only fixed gameplay commands and a single line of plain room speech."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 122:
+        return False
+    if text in _COMMANDS:
+        return True
+    if not text.startswith("说 "):
+        return False
+    words = text[2:]
+    return bool(words and words == words.strip() and words.isprintable()
+                and not any(ch in words for ch in "|$<>;{}\\"))
+
+
+def _label(obj, viewer):
+    from evennia.utils.ansi import parse_ansi
+
+    text = parse_ansi(str(obj.get_display_name(viewer)), strip_ansi=True, mxp=False)
+    return "".join(ch for ch in text if ch.isprintable())[:24].strip() or "旅人"
+
+
+def _health(value):
+    return value if type(value) in (int, float) and isfinite(value) else None
+
+
+def _actions(viewer, visible, armed):
+    """Consult visible objects and exit locks, never look at or use the objects."""
+    from world.tutorial import objects
+    from world.tutorial.mob import Mob
+
+    actions, exits = [], []
+    for obj in visible:
+        if isinstance(obj, objects.CrumblingWall):
+            if obj.db.exit_open and obj.access(viewer, "traverse"):
+                actions.append("密道")
+            elif obj.db.button_exposed:
+                actions.append("按按钮")
+            else:
+                actions.extend(("看 墙", *_MOVES))
+        elif obj.key in _EXITS and obj.destination and obj.access(viewer, "traverse"):
+            exits.append(obj.key)
+        elif isinstance(obj, objects.TutorialReadable) and obj.key == "木牌":
+            actions.append("读 木牌")
+        elif isinstance(obj, objects.TutorialClimbable):
+            actions.append("爬树")
+        elif isinstance(obj, objects.Obelisk):
+            actions.append("看 方尖碑")
+        elif isinstance(obj, objects.TutorialWeaponRack):
+            if not viewer.tags.has(obj.db.rack_id, category="tutorial_world"):
+                actions.append("取武器")
+            actions.append("看 石棺" if obj.key == "石棺" else "看 武器桶")
+        elif isinstance(obj, Mob) and armed and not obj.db.is_dead:
+            actions[:0] = ["格挡", "劈砍 幽灵", "刺击 幽灵"]
+        elif obj.key == "古井":
+            actions.append("看 古井")
+        elif obj.key == "掌柜":
+            actions.extend(("看 掌柜", "对话"))
+    return list(dict.fromkeys(actions + exits))
+
+
+def glasses_room(viewer):
+    """A read-only snapshot. Null players means the room is not visible."""
+    from django.utils.crypto import salted_hmac
+    from world.tutorial.objects import LightSource, TutorialWeapon
+    from world.tutorial.rooms import BridgeRoom, DarkRoom
+
+    room = viewer.location
+    result = {
+        "name": _label(viewer, viewer),
+        "place": _label(room, viewer) if room else "未知地点",
+        "hp": _health(viewer.db.health), "maxHp": _health(viewer.db.health_max),
+        "players": None, "voiceRoom": None, "actions": [],
+    }
+    inventory = viewer.contents
+    weapon = max((obj for obj in inventory if isinstance(obj, TutorialWeapon)),
+                 key=lambda obj: bool(obj.db.magic), default=None)
+    if weapon:
+        result["weapon"] = _label(weapon, viewer)
+    if not room or not viewer.has_account or not viewer.is_connected:
+        return result
+
+    # BridgeRoom disables the generic look command but its own CmdLookBridge
+    # explicitly shows fellow travellers. Calling it can cause a fall.
+    bridge = isinstance(room, BridgeRoom)
+    if not bridge and not room.access(viewer, "view"):
+        if isinstance(room, DarkRoom):
+            light = any(isinstance(item, LightSource) for item in inventory)
+            result["actions"] = ["点燃 木片" if light else "摸索"]
+        return result
+
+    visible = room.filter_visible(room.contents_get(exclude=viewer), viewer)
+    # Keep the payload bounded even on a crowded map. A character with multiple
+    # sessions occupies one slot. No account name, ID or private profile is sent.
+    result["players"] = sorted(
+        _label(obj, viewer) for obj in visible
+        if "character" in obj._content_types and obj.has_account and obj.is_connected
+        and obj.account != viewer.account and not obj.account.db_is_bot
+    )[:80]
+    # Derive a channel name from the actual room, never its non-unique label.
+    # Membership is still authorized separately by the Portal.
+    if room.pk is not None:
+        digest = salted_hmac("g.4mr.cn:storm-coast:voice-room:v1", str(room.pk), algorithm="sha256")
+        result["voiceRoom"] = "sc_" + digest.hexdigest()[:32]
+    result["actions"] = ["东", "西"] if bridge else _actions(viewer, visible, weapon is not None)
+    return result

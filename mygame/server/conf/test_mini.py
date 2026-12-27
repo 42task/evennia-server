@@ -1,15 +1,60 @@
 """Network-free checks of the mini protocol's account and message boundaries."""
 
+from base64 import urlsafe_b64decode
+from hashlib import sha256
 import json
+from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
-from twisted.internet.defer import Deferred
+from twisted.internet.defer import Deferred, fail, succeed
 from twisted.internet.task import Clock
 
-from server.conf.mini_identity import LoginError, verify_mini
-from server.conf.mini_portal import MiniSession
+from server.conf.mini_identity import LoginError, verify_glasses, verify_mini
+from server.conf.mini_portal import MiniResource, MiniSession
+from server.conf.room_voice import issue_voice
+
+
+VOICE_ROOM = "sc_" + "c" * 32
+VOICE_ENV = {
+    "AGORA_APP_ID": "a" * 32, "AGORA_APP_CERTIFICATE": "b" * 32,
+    "AGORA_WHIP_BASE_URL": "https://ap-webrtc-whip.ap.sd-rtn.com",
+}
+
+
+class TestWhip(SimpleTestCase):
+    @patch("server.conf.room_voice.environ", VOICE_ENV)
+    @patch("server.conf.room_voice.time", lambda: 1700000000.567)
+    def test_duplex_jwt_matches_yodaos_example(self):
+        result = issue_voice(VOICE_ROOM, 87654321)
+        token = result["token"]
+        # SHA-256 of the reference createWhipToken() result for these public
+        # fixtures, now=1700000000567, lifetime=120. No audio service is called.
+        self.assertEqual(sha256(token.encode()).hexdigest(),
+                         "54875e426c7e426b658cb76d9d2a93567dbac09dd76185202f15e42643db2fca")
+        payload = json.loads(urlsafe_b64decode(token.split(".")[1] + "=="))
+        self.assertEqual(payload, {
+            "version": "1.0", "appID": "a" * 32, "streamID": VOICE_ROOM, "uid": "87654321",
+            "exp": 1700000120, "action": "pub", "enableSubAuth": True,
+        })
+        self.assertEqual(result["ttl"], 120)
+        self.assertEqual(result["uid"], 87654321)
+        self.assertEqual(result["baseURL"], VOICE_ENV["AGORA_WHIP_BASE_URL"])
+
+    def test_require_trusted_whip_origin_and_valid_settings(self):
+        origin = VOICE_ENV["AGORA_WHIP_BASE_URL"]
+        for invalid in ("", "http://ap-webrtc-whip.ap.sd-rtn.com", origin + "/extra", origin + ":8080",
+                        origin + "?x", origin + "#x", origin + ".example.net", origin + "@example.net",
+                        "https://example.sd-rtn.com", "https://xx-webrtc-whip.ap.sd-rtn.com"):
+            with patch("server.conf.room_voice.environ", {**VOICE_ENV, "AGORA_WHIP_BASE_URL": invalid}):
+                self.assertIsNone(issue_voice(VOICE_ROOM, 12))
+        for setting in VOICE_ENV:
+            with patch("server.conf.room_voice.environ", {**VOICE_ENV, setting: "invalid"}):
+                self.assertIsNone(issue_voice(VOICE_ROOM, 12))
+        for invalid in (True, "12", 0, 4294967295):
+            with self.assertRaises(ValueError):
+                issue_voice(VOICE_ROOM, invalid)
 
 
 class TestIdentity(SimpleTestCase):
@@ -48,6 +93,44 @@ class TestIdentity(SimpleTestCase):
                 with self.assertRaises(LoginError) as error:
                     check(*rows)
                 self.assertEqual(error.exception.status, status)
+
+    @patch("server.conf.mini_identity.http.client.HTTPSConnection")
+    def test_glasses_require_positive_scoped_device_claims_and_share_mini_subject(self, https):
+        user = {"id": "11", "phoneVerified": True}
+        device = {"sessionKind": "device", "gameId": "storm-coast",
+                  "deviceBound": True, "signed": True, "user": user}
+        auth = "Bearer " + "1" * 64
+        client = https.return_value
+
+        def reply(data):
+            return Mock(status=data if type(data) is int else 200,
+                        read=lambda _: json.dumps(data).encode())
+
+        client.getresponse.return_value = reply(device)
+        subject = verify_glasses(auth)
+        https.assert_called_once_with("g.4mr.cn", timeout=4)
+        client.request.assert_called_once_with("GET", "/api/v1/games/storm-coast/me",
+                                               headers={"Authorization": auth})
+        client.close.assert_called_once()
+        client.getresponse.side_effect = [reply({"items": []}), reply({"user": user})]
+        self.assertEqual(subject, verify_mini("Bearer " + "a" * 64))
+        client.getresponse.side_effect = None
+
+        for status, invalid in (
+            (401, 401), (401, 403), (429, 429), (503, 302),
+            (403, {"user": user, "deviceBound": True}),
+            (403, {**device, "sessionKind": "mini"}),
+            (403, {**device, "gameId": "pocket-gb"}),
+            (403, {**device, "signed": 1}), (403, {**device, "deviceBound": "true"}),
+            (403, {**device, "user": {**user, "phoneVerified": 1}}),
+            (503, {**device, "user": {**user, "id": "011"}}),
+            (503, {**device, "user": {**user, "id": 11}}),
+            (503, {**device, "padding": " " * 65536}),
+        ):
+            client.getresponse.return_value = reply(invalid)
+            with self.assertRaises(LoginError) as error:
+                verify_glasses(auth)
+            self.assertEqual(error.exception.status, status)
 
 
 def request():
@@ -94,3 +177,217 @@ class TestSession(SimpleTestCase):
         first.finish.assert_called_once()
         self.session.close()
         second.setResponseCode.assert_called_once_with(409)
+
+    def test_mini_keeps_its_protocol_and_never_receives_glasses_packets(self):
+        self.assertEqual(self.session.protocol_key, "wechat-mini")
+        self.session.send_glasses_room('{"place":"海崖"}')
+        self.assertEqual(self.session.sequence, 0)
+        self.session.command(request(), "帮助 手记")
+        self.resource.handler.data_in.assert_called_once_with(self.session, text="帮助 手记")
+        with patch("server.conf.mini_portal.threads.deferToThread") as worker:
+            self.clock.advance(46)
+            worker.assert_not_called()
+
+
+class TestGlasses(SimpleTestCase):
+    subject = "2" * 64
+    device = "1" * 64
+
+    def setUp(self):
+        self.clock = Clock()
+        self.enterContext(patch("server.conf.mini_portal.reactor", self.clock))
+        self.enterContext(patch("server.conf.mini_portal.monotonic", self.clock.seconds))
+        self.worker = self.enterContext(patch("server.conf.mini_portal.threads.deferToThread"))
+        self.handler = Mock()
+        self.resource = MiniResource(self.handler)
+
+    def post(self, action, token, body=None):
+        req = request()
+        req.postpath = [action.encode()]
+        req.content = BytesIO(json.dumps({} if body is None else body).encode())
+        req.getHeader.side_effect = {"authorization": "Bearer " + token,
+                                     "x-forwarded-for": "127.0.0.1"}.get
+        self.resource.render_POST(req)
+        return req
+
+    def open_session(self):
+        self.worker.return_value = succeed(self.subject)
+        login = self.post("glasses", self.device)
+        self.worker.assert_called_once_with(verify_glasses, "Bearer " + self.device)
+        self.worker.reset_mock()
+        self.assertEqual(self.resource.verifying, 0)
+        session = self.handler.connect.call_args.args[0]
+        self.assertEqual(session.protocol_key, "rokid-glasses")
+        self.assertEqual(session.suid, self.subject)
+        login.finish.assert_not_called()
+        session.logged_in = True
+        session.send_mini_ready()
+        login.setResponseCode.assert_called_once_with(200)
+        payload = json.loads(login.write.call_args.args[0])
+        self.assertEqual(payload, {"token": session.token})
+        synced = json.dumps(session.get_sync_data(), default=str)
+        self.assertNotIn(self.device, synced)
+        self.assertNotIn(session.token, synced)
+        return session
+
+    def test_only_empty_body_and_separate_verification_with_shared_capacity(self):
+        for body in ({"gameId": "storm-coast"}, {"subject": self.subject}, [], " " * 4096):
+            self.post("glasses", self.device, body).setResponseCode.assert_called_once_with(400)
+        self.post("glasses", "bad").setResponseCode.assert_called_once_with(401)
+        self.worker.assert_not_called()
+        self.worker.return_value = fail(LoginError(401))
+        self.post("login", self.device).setResponseCode.assert_called_once_with(401)
+        self.worker.assert_called_once_with(verify_mini, "Bearer " + self.device)
+        self.worker.return_value = fail(LoginError(403))
+        self.post("glasses", self.device).setResponseCode.assert_called_once_with(403)
+        self.assertEqual(self.resource.verifying, 0)
+        self.handler.connect.assert_not_called()
+        self.worker.side_effect = lambda *_: Deferred()
+        for _ in range(6):
+            self.post("glasses", self.device)
+        for path in ("login", "glasses"):
+            self.post(path, self.device).setResponseCode.assert_called_once_with(503)
+        self.assertEqual(self.resource.verifying, 6)
+
+    def test_room_and_text_share_replay_cursor_but_never_share_fields(self):
+        session = self.open_session()
+        for packet in (None, {}, "null", "[]", "{", '{"hp":NaN}', '{"name":"\\ud800"}',
+                       json.dumps({"name": "海" * 6000}, ensure_ascii=False)):
+            session.send_glasses_room(packet)
+        self.assertEqual(session.sequence, 0)
+        room = {"place": "海崖", "players": ["旅人"], "actions": ["北"]}
+        first = self.post("poll", session.token, {"after": 0})
+        session.send_glasses_room(json.dumps(room))
+        session.send_text("|g你好|n")
+        self.assertEqual(json.loads(first.write.call_args.args[0]),
+                         {"messages": [{"id": 1, "room": room}]})
+        replay = self.post("poll", session.token, {"after": 0})
+        self.assertEqual(json.loads(replay.write.call_args.args[0]),
+                         {"messages": [{"id": 1, "room": room}, {"id": 2, "text": "你好"}]})
+        self.post("poll", session.token, {"after": 3}).setResponseCode.assert_called_once_with(400)
+
+    def test_only_allowlisted_commands_reach_server_and_are_rate_limited(self):
+        session = self.open_session()
+        for text in ("修改密码", "创建角色 新人", "退出", "说 |r你好", "说 " + "海" * 121):
+            self.post("send", session.token, {"text": text}).setResponseCode.assert_called_once_with(403)
+        self.post("send", session.token, {"text": "看\n北"}).setResponseCode.assert_called_once_with(400)
+        self.handler.data_in.assert_not_called()
+        for text in ("看", "北", "背包", "读 木牌", "说 大家好"):
+            self.post("send", session.token, {"text": text}).setResponseCode.assert_called_once_with(200)
+            self.handler.data_in.assert_called_with(session, text=text)
+        self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(429)
+        self.clock.advance(1.1)
+        self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(200)
+
+    def test_device_revocation_notifies_waiter_and_invalidates_play_token(self):
+        session = self.open_session()
+        self.worker.return_value = succeed(self.subject)
+        self.clock.advance(45)
+        self.worker.assert_called_once_with(verify_glasses, "Bearer " + self.device)
+        self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(200)
+        self.clock.advance(44)
+        waiting = self.post("poll", session.token, {"after": 0})
+        self.worker.return_value = fail(LoginError(401))
+        self.clock.advance(1)
+        waiting.setResponseCode.assert_called_once_with(409)
+        self.assertFalse(self.resource.active)
+        self.assertIsNone(session._device_authorization)
+        self.handler.disconnect.assert_called_once_with(session)
+        self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(409)
+
+    def test_check_timeout_cannot_reactivate_a_closed_session(self):
+        session = self.open_session()
+        pending = self.worker.return_value = Deferred()
+        self.clock.advance(45)
+        self.clock.advance(8)
+        pending.callback(self.subject)
+        self.clock.advance(90)
+        self.handler.disconnect.assert_called_once_with(session)
+        self.assertFalse(self.resource.active)
+        self.assertFalse(self.clock.getDelayedCalls())
+
+    def test_changed_subject_or_explicit_close_stops_rechecking(self):
+        session = self.open_session()
+        self.worker.return_value = succeed("3" * 64)
+        self.clock.advance(45)
+        self.handler.disconnect.assert_called_once_with(session)
+        self.assertFalse(self.resource.active)
+        self.worker.reset_mock()
+        other = self.open_session()
+        self.post("close", other.token).setResponseCode.assert_called_once_with(200)
+        self.clock.advance(90)
+        self.worker.assert_not_called()
+        self.assertFalse(self.resource.active)
+
+    @patch("server.conf.room_voice.environ", VOICE_ENV)
+    def test_only_latest_visible_room_authorizes_voice_even_if_old_snapshot_replayed(self):
+        session = self.open_session()
+        old = {"roomKey": VOICE_ROOM}
+        new = {"roomKey": "sc_" + "d" * 32}
+
+        def status(body, code):
+            response = self.post("voice", session.token, body)
+            response.setResponseCode.assert_called_once_with(code)
+            return json.loads(response.write.call_args.args[0])
+
+        status(old, 403)
+        session.send_glasses_room(json.dumps({"players": [], "voiceRoom": old["roomKey"]}))
+        for bad in ({}, {**old, "uid": 5}, {**old, "channel": "other"}, {"roomKey": None}, {"roomKey": "海崖"}):
+            status(bad, 400)
+        first = status(old, 200)
+        self.assertEqual(set(first), {"channel", "uid", "token", "baseURL", "ttl"})
+        self.assertEqual(first["channel"], old["roomKey"])
+        self.assertIs(type(first["uid"]), int)
+        self.assertTrue(1 <= first["uid"] <= 4294967294)
+        self.assertNotIn(VOICE_ENV["AGORA_APP_CERTIFICATE"], json.dumps(first))
+        session.send_glasses_room(json.dumps({"players": ["旅人"], "voiceRoom": new["roomKey"]}))
+        self.post("poll", session.token, {"after": 0})
+        status(old, 403)
+        second = status(new, 200)
+        self.assertEqual(second["channel"], new["roomKey"])
+        self.assertEqual(second["uid"], first["uid"])
+        self.assertEqual(session.sequence, 2)
+        self.handler.data_in.assert_not_called()
+        self.assertFalse(first["token"] in json.dumps(session.get_sync_data(), default=str))
+        self.assertFalse(second["token"] in json.dumps(list(session.messages)))
+        session.send_glasses_room(json.dumps({"players": None, "voiceRoom": new["roomKey"]}))
+        status(new, 403)
+        session.send_glasses_room(json.dumps({"players": [], "voiceRoom": new["roomKey"]}))
+        session.send_glasses_room("{")
+        status(new, 403)
+        session.close()
+        status(new, 409)
+
+    def test_voice_unavailable_without_config_and_for_mini_or_device_bearers(self):
+        body = {"roomKey": VOICE_ROOM}
+        session = self.open_session()
+        session.send_glasses_room(json.dumps({"players": [], "voiceRoom": VOICE_ROOM}))
+        with patch("server.conf.room_voice.environ", {}):
+            self.post("voice", session.token, body).setResponseCode.assert_called_once_with(503)
+        self.post("voice", self.device, body).setResponseCode.assert_called_once_with(409)
+        mini = MiniSession(self.resource, request(), "3" * 64)
+        mini.logged_in = True
+        mini.send_mini_ready()
+        mini.send_glasses_room(json.dumps({"players": [], "voiceRoom": VOICE_ROOM}))
+        self.post("voice", mini.token, body).setResponseCode.assert_called_once_with(403)
+        self.assertFalse(mini.messages)
+
+    @patch("server.conf.room_voice.environ", VOICE_ENV)
+    @patch("server.conf.mini_portal.secrets.randbelow", lambda _: 0)
+    def test_voice_renewal_limits_are_per_session_and_uids_do_not_collide(self):
+        first = self.open_session()
+        second = self.open_session()
+        for session in (first, second):
+            session.send_glasses_room(json.dumps({"players": [], "voiceRoom": VOICE_ROOM}))
+
+        def join(session, expected=200):
+            response = self.post("voice", session.token, {"roomKey": VOICE_ROOM})
+            response.setResponseCode.assert_called_once_with(expected)
+            return json.loads(response.write.call_args.args[0]).get("uid")
+
+        for _ in range(12):
+            self.assertEqual(join(first), 1)
+        join(first, 429)
+        self.assertEqual(join(second), 2)
+        self.clock.advance(30)
+        self.assertEqual(join(first), 1)

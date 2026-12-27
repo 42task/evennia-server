@@ -45,3 +45,11 @@ python3 deploy/verify.py https://g.4mr.cn/mud/ --commit "$(git rev-parse publish
 ```
 
 回退前确认数据库迁移向后兼容，并核对最近的数据库备份。可将本 Stack 的镜像临时固定为上个成功版本的 `sha-<完整提交号>`，关闭本服务的 Watchtower 标签后重新部署。修复并复测后恢复 Compose 配置。不要删除游戏库或改动其他 Stack。
+
+## Rokid 眼镜多人模式
+
+微信小程序在「风暴海岸」绑定眼镜，进入「风暴海崖」可用手机玩。已经绑定的眼镜选择「多人世界」后接管同一微信角色。手机和眼镜一起玩时用两个微信账号，只有处在相同地点且互相可见的角色会出现在同房名单中。游戏角色沿用已有存档，单人剧情仍保存在眼镜上。
+
+眼镜用独立设备凭据向 `POST /mud/mini/glasses` 登录。Portal 仅信任平台 `/api/v1/games/storm-coast/me` 返回的有效签名设备绑定和已验证手机号的用户，并每 45 秒重验。`/mud/mini/login` 仍只接收小程序凭据。游戏令牌用于短期的 poll、send、close、voice 会话。房间快照由服务器按角色实际位置和可见权限生成。眼镜端只执行限定的游戏指令及单行发言。
+
+可选的声网双向 WHIP 需要在部署环境设置 `AGORA_APP_ID`、`AGORA_APP_CERTIFICATE`、`AGORA_WHIP_BASE_URL`。未配置时语音房返回 503，游戏、名单和文字聊天仍可用。房间签名凭据有效 120 秒，切换房间后不可续签旧频道。开发环境在独立数据库和身份服务上执行 `deploy/verify_glasses.py`，检查 12 个眼镜会话与 1 个微信会话同场、移动、消息、权限和退出。

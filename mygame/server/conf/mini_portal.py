@@ -13,10 +13,17 @@ from time import monotonic
 from evennia.server.session import Session
 from evennia.utils.ansi import parse_ansi
 from twisted.internet import reactor, threads
+from twisted.internet.defer import DeferredSemaphore
 from twisted.web.resource import Resource
 from twisted.web.server import NOT_DONE_YET
 
-from server.conf.mini_identity import LoginError, verify_mini
+from mini.rooms import allowed_glasses_command
+from server.conf.mini_identity import LoginError, verify_glasses, verify_mini
+from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
+
+
+ROOM_LIMIT = 16 * 1024
+RECHECK_SECONDS = 45
 
 
 def _reply(request, status, payload=None):
@@ -35,10 +42,17 @@ def _cancel(call):
 class MiniSession(Session):
     """One bounded message queue per connected player. No client-chosen IDs."""
 
-    def __init__(self, resource, login, subject):
+    def __init__(self, resource, login, subject, device_authorization=None):
         address = login.getHeader("x-forwarded-for") or login.getClientAddress().host
-        self.init_session("wechat-mini", address, resource.handler)
+        protocol = "rokid-glasses" if device_authorization else "wechat-mini"
+        self.init_session(protocol, address, resource.handler)
         self.suid = subject
+        # Private Portal state only. Never put a bearer in SESSION_SYNC_ATTRS,
+        # protocol_flags, server_data, the command stream or the message queue.
+        self._device_authorization = device_authorization
+        self._check_timer = None
+        self._voice_room = self._voice_uid = None
+        self._voice_requests = deque()
         self.protocol_flags.update(NOCOLOR=True, SCREENWIDTH={0: 48})
         self.resource = resource
         self.login = login
@@ -60,8 +74,29 @@ class MiniSession(Session):
     def send_mini_ready(self, *args, **kwargs):
         if self.login and self.logged_in:
             self.refresh()
+            if self._device_authorization:
+                self._check_timer = reactor.callLater(RECHECK_SECONDS, self._recheck)
             request, self.login = self.login, None
             _reply(request, 200, {"token": self.token})
+
+    def _recheck(self):
+        # A slow or unavailable issuer must not keep a revoked session alive.
+        # Bound both the worker wait and the request without blocking Twisted.
+        self._check_timer = reactor.callLater(8, self.close)
+        self.resource.rechecks.run(self._verify_device).addBoth(self._checked)
+
+    def _verify_device(self):
+        if self._device_authorization:
+            return threads.deferToThread(verify_glasses, self._device_authorization)
+
+    def _checked(self, result):
+        if not self._device_authorization:
+            return
+        if result != self.suid:
+            self.close()
+            return
+        _cancel(self._check_timer)
+        self._check_timer = reactor.callLater(RECHECK_SECONDS, self._recheck)
 
     def refresh(self):
         self.expiry.reset(75)
@@ -75,6 +110,9 @@ class MiniSession(Session):
         if not self.resource.active.pop(self.token, None):
             return False
         _cancel(self.expiry)
+        _cancel(self._check_timer)
+        self._device_authorization = None
+        self._voice_room = self._voice_uid = None
         self.flush(409)
         _reply(self.login, 503)
         self.login = None
@@ -109,13 +147,16 @@ class MiniSession(Session):
         if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 400
                 or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", text)):
             return _reply(request, 400)
+        text = text.strip()
+        if self.protocol_key == "rokid-glasses" and not allowed_glasses_command(text):
+            return _reply(request, 403)
         now = monotonic()
         while self.sent and self.sent[0] < now - 1:
             self.sent.popleft()
         if len(self.sent) >= 5:
             return _reply(request, 429)
         self.sent.append(now)
-        self.sessionhandler.data_in(self, text=text.strip())
+        self.sessionhandler.data_in(self, text=text)
         _reply(request, 200, {"ok": True})
 
     def data_out(self, **kwargs):
@@ -131,6 +172,55 @@ class MiniSession(Session):
 
     send_prompt = send_text
 
+    def send_glasses_room(self, text=None, *args, **kwargs):
+        # A malformed or hidden room must immediately invalidate the old
+        # channel. The replay queue is never consulted to authorize a join.
+        self._voice_room = None
+        if self.protocol_key != "rokid-glasses" or not isinstance(text, str) or len(text) > ROOM_LIMIT:
+            return
+        try:
+            if len(text.encode()) > ROOM_LIMIT:
+                return
+            room = json.loads(text)
+            if not isinstance(room, dict):
+                return
+            # Reject escaped invalid Unicode and non-finite numbers before
+            # they can make a queued response impossible to encode or parse.
+            json.dumps(room, ensure_ascii=False, allow_nan=False).encode()
+        except (ValueError, RecursionError):
+            return
+        if isinstance(room.get("players"), list) and valid_channel(room.get("voiceRoom")):
+            self._voice_room = room["voiceRoom"]
+        self.sequence += 1
+        self.messages.append({"id": self.sequence, "room": room})
+        self.flush()
+
+    def voice(self, request, room_key):
+        if self.protocol_key != "rokid-glasses" or not self._device_authorization:
+            return _reply(request, 403)
+        if not valid_channel(room_key):
+            return _reply(request, 400)
+        if room_key != self._voice_room:
+            return _reply(request, 403)
+        now = monotonic()
+        while self._voice_requests and self._voice_requests[0] <= now - 30:
+            self._voice_requests.popleft()
+        if len(self._voice_requests) >= 12:
+            return _reply(request, 429)
+        self._voice_requests.append(now)
+        if self._voice_uid is None:
+            # An opaque UID lasts one play session, including renewals.
+            occupied = {s._voice_uid for s in self.resource.active.values()}
+            uid = secrets.randbelow(MAX_UID) + 1
+            while uid in occupied:
+                uid = uid % MAX_UID + 1
+            self._voice_uid = uid
+        grant = issue_voice(self._voice_room, self._voice_uid)
+        if grant is None:
+            return _reply(request, 503)
+        self.refresh()
+        _reply(request, 200, grant)
+
     def send_default(self, *args, **kwargs):
         # Never expose other protocols' control packets to this client.
         pass
@@ -144,6 +234,7 @@ class MiniResource(Resource):
         self.handler = handler
         self.active = {}
         self.verifying = 0
+        self.rechecks = DeferredSemaphore(4)
 
     def render_POST(self, request):
         request.setHeader(b"Content-Type", b"application/json; charset=utf-8")
@@ -160,21 +251,25 @@ class MiniResource(Resource):
         auth = request.getHeader("authorization") or ""
         if not re.fullmatch(r"Bearer [a-f0-9]{64}", auth):
             return _reply(request, 401)
-        if request.postpath not in ([b"login"], [b"poll"], [b"send"], [b"close"]):
+        if request.postpath not in ([b"login"], [b"glasses"], [b"poll"], [b"send"], [b"voice"], [b"close"]):
             return _reply(request, 404)
         action = request.postpath[0]
-        data = json.loads(request.content.read(4097))
-        fields = {b"poll": {"after"}, b"send": {"text"}}.get(action, set())
+        body = request.content.read(4097)
+        if len(body) > 4096:
+            return _reply(request, 400)
+        data = json.loads(body)
+        fields = {b"poll": {"after"}, b"send": {"text"}, b"voice": {"roomKey"}}.get(action, set())
         if not isinstance(data, dict) or set(data) != fields:
             return _reply(request, 400)
-        if action == b"login":
+        if action in (b"login", b"glasses"):
             # Keep capacity available for normal website and game services.
             pending = self.verifying + sum(s.login is not None for s in self.active.values())
             if self.verifying >= 6 or pending >= 8 or len(self.active) + self.verifying >= 128:
                 return _reply(request, 503)
             self.verifying += 1
-            worker = threads.deferToThread(verify_mini, auth)
-            worker.addBoth(self._verified, request)
+            glasses = action == b"glasses"
+            worker = threads.deferToThread(verify_glasses if glasses else verify_mini, auth)
+            worker.addBoth(self._verified, request, auth if glasses else None)
             return
         session = self.active.get(auth[7:])
         if not session or not session.logged_in or session.login:
@@ -185,12 +280,14 @@ class MiniResource(Resource):
         if monotonic() - session.started >= 3600:
             session.close()
             return _reply(request, 409)
+        if action == b"voice":
+            return session.voice(request, data["roomKey"])
         session.refresh()
         if action == b"poll":
             return session.poll(request, data["after"])
         session.command(request, data["text"])
 
-    def _verified(self, result, request):
+    def _verified(self, result, request, device_authorization):
         self.verifying -= 1
         if request.finished or request._disconnected:
             return
@@ -198,6 +295,6 @@ class MiniResource(Resource):
             status = result.value.status if result.check(LoginError) else 503
             return _reply(request, status)
         try:
-            MiniSession(self, request, result)
+            MiniSession(self, request, result, device_authorization)
         except Exception:
             _reply(request, 503)

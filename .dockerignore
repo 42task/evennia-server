@@ -16,6 +16,7 @@
 !mygame/**/*.css
 !mygame/**/*.mo
 !mygame/**/LICENSE.txt
+!mygame/server/conf/WHIP-LICENSE.txt
 mygame/server/conf/secret_settings*
 mygame/server/*.db*
 mygame/server/*.pid

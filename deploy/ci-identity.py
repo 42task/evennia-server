@@ -10,9 +10,22 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        authorization = self.headers.get("Authorization")
+        if self.path == "/api/v1/games/storm-coast/me":
+            # Sixteen disposable devices. Device 1 shares mini player 11.
+            for index in range(1, 17):
+                if authorization == f"Bearer {index:064x}":
+                    self.respond({
+                        "sessionKind": "device", "gameId": "storm-coast",
+                        "signed": True, "deviceBound": True,
+                        "user": {"id": str(10 + index), "phoneVerified": True},
+                    })
+                    return
+            self.send_error(401)
+            return
         identities = {"a": ("11", True), "b": ("12", False), "c": ("13", True)}
         for key, (uid, phone) in identities.items():
-            if self.headers.get("Authorization") == "Bearer " + key * 64:
+            if authorization == "Bearer " + key * 64:
                 break
         else:
             self.send_error(401)
@@ -28,6 +41,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
             return
+        self.respond(value)
+
+    def respond(self, value):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()

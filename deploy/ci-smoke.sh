@@ -54,6 +54,7 @@ verify_round() {
     if ! docker inspect -f '{{.State.Running}}' "$game" | grep -qx true; then return 1; fi
     if curl -fsS --max-time 3 "${origin}version.json" >/dev/null 2>&1 && docker exec "$game" python /opt/evennia/deploy/runtime/healthcheck.py; then
       "$python" deploy/verify.py "$origin" --commit "$commit" --mode "$1" --state "$state_dir/account.json"
+      if [ "$1" = resume ]; then "$python" deploy/verify_glasses.py "$origin"; fi
       return
     fi
     sleep 2

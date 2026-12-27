@@ -1,7 +1,12 @@
 """Localize remaining fixed messages in Evennia's non-gettext player commands."""
 
+import json
 import re
+
 from evennia.server.serversession import ServerSession as BaseServerSession
+from twisted.internet import reactor
+
+from mini.rooms import allowed_glasses_command, glasses_room
 
 
 MESSAGES = {
@@ -85,14 +90,18 @@ def localize(text):
 
 
 class ServerSession(BaseServerSession):
+    _room_timer = None
+    _last_room = None
+
     def at_sync(self):
         super().at_sync()
         # Only the private Portal protocol can set these session properties.
         # Wait until portal_connect has inserted this session into the handler.
-        if self.protocol_key == "wechat-mini" and not self.logged_in:
-            from twisted.internet import reactor
-
+        if self.protocol_key in ("wechat-mini", "rokid-glasses") and not self.logged_in:
             reactor.callLater(0, self._join_mini)
+        elif self.protocol_key == "rokid-glasses" and self._room_timer is None:
+            # Reattach after a Server reload without logging the player in again.
+            self._room_timer = reactor.callLater(0, self._publish_room)
 
     def _join_mini(self):
         if self.logged_in or self.sessionhandler.get(self.sessid) is not self:
@@ -102,11 +111,60 @@ class ServerSession(BaseServerSession):
 
             login_mini(self, self.suid)
             self.data_out(mini_ready="ok")
+            if self.protocol_key == "rokid-glasses":
+                self._publish_room()
         except Exception as exc:
             from evennia.utils import logger
 
             logger.log_err(f"Mini login failed ({type(exc).__name__})")
             self.sessionhandler.disconnect(self)
+
+    def _publish_room(self):
+        self._room_timer = None
+        if (self.protocol_key != "rokid-glasses" or not self.logged_in
+                or self.sessionhandler.get(self.sessid) is not self):
+            return
+        if not self.puppet:
+            self.sessionhandler.disconnect(self)
+            return
+        try:
+            packet = json.dumps(glasses_room(self.puppet), ensure_ascii=False, allow_nan=False)
+            if packet != self._last_room:
+                self.data_out(glasses_room=packet)
+                self._last_room = packet
+        except Exception as exc:
+            # Do not retain or log a stale player list on an invalid session.
+            from evennia.utils import logger
+
+            logger.log_err(f"Glasses room unavailable ({type(exc).__name__})")
+            self.sessionhandler.disconnect(self)
+            return
+        self._room_timer = reactor.callLater(2, self._publish_room)
+
+    def at_disconnect(self, reason=None):
+        if self._room_timer is not None and self._room_timer.active():
+            self._room_timer.cancel()
+        self._room_timer = self._last_room = None
+        super().at_disconnect(reason)
+
+    def data_in(self, **kwargs):
+        if self.protocol_key != "rokid-glasses":
+            return super().data_in(**kwargs)
+        # The normal text handler expands saved account aliases before dispatch.
+        # Use the same command parser and locks, but keep the exact approved input.
+        from evennia.commands.cmdhandler import cmdhandler
+
+        packet = kwargs.get("text")
+        if not self.get_puppet() or not isinstance(packet, (tuple, list)) or not packet:
+            return
+        args = packet[0]
+        if not isinstance(args, (tuple, list)) or len(args) != 1 or not allowed_glasses_command(args[0]):
+            return
+        cmdhandler(self, args[0], callertype="session", session=self)
+        # A client pauses its voice link before moving. Even a blocked exit
+        # needs a fresh room confirmation so it can resume the right channel.
+        self._last_room = None
+        self.update_session_counters()
 
     def data_out(self, **kwargs):
         value = kwargs.get("text")
