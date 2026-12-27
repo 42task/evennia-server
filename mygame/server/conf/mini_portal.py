@@ -1,0 +1,203 @@
+"""A native HTTPS long-polling protocol on Evennia's existing Portal.
+
+Only the Portal sees the platform bearer. Only the client and Portal see the
+short-lived play token. The Server receives a verified subject and plain text.
+"""
+
+import json
+import re
+import secrets
+from collections import deque
+from time import monotonic
+
+from evennia.server.session import Session
+from evennia.utils.ansi import parse_ansi
+from twisted.internet import reactor, threads
+from twisted.web.resource import Resource
+from twisted.web.server import NOT_DONE_YET
+
+from server.conf.mini_identity import LoginError, verify_mini
+
+
+def _reply(request, status, payload=None):
+    if request is None or request.finished or request._disconnected:
+        return
+    request.setResponseCode(status)
+    request.write(json.dumps(payload or {"error": {"status": status}}, ensure_ascii=False).encode())
+    request.finish()
+
+
+def _cancel(call):
+    if call and call.active():
+        call.cancel()
+
+
+class MiniSession(Session):
+    """One bounded message queue per connected player. No client-chosen IDs."""
+
+    def __init__(self, resource, login, subject):
+        address = login.getHeader("x-forwarded-for") or login.getClientAddress().host
+        self.init_session("wechat-mini", address, resource.handler)
+        self.suid = subject
+        self.protocol_flags.update(NOCOLOR=True, SCREENWIDTH={0: 48})
+        self.resource = resource
+        self.login = login
+        self.token = secrets.token_hex(32)
+        self.messages = deque(maxlen=64)
+        self.sequence = 0
+        self.waiting = self.poll_timer = None
+        self.started = monotonic()
+        self.sent = deque()
+        self.expiry = reactor.callLater(10, self.close)
+        self.resource.active[self.token] = self
+        self.login.notifyFinish().addErrback(lambda _: self.close())
+        self.sessionhandler.connect(self)
+
+    def at_login(self):
+        # Wait for the Server's mini_ready after successful character selection.
+        pass
+
+    def send_mini_ready(self, *args, **kwargs):
+        if self.login and self.logged_in:
+            self.refresh()
+            request, self.login = self.login, None
+            _reply(request, 200, {"token": self.token})
+
+    def refresh(self):
+        self.expiry.reset(75)
+
+    def close(self):
+        if self.disconnect():
+            self.sessionhandler.disconnect(self)
+
+    def disconnect(self, reason=None):
+        # The Server can disconnect us too, e.g. on duplicate login.
+        if not self.resource.active.pop(self.token, None):
+            return False
+        _cancel(self.expiry)
+        self.flush(409)
+        _reply(self.login, 503)
+        self.login = None
+        self.logged_in = False
+        return True
+
+    def poll(self, request, after):
+        if type(after) is not int or not 0 <= after <= self.sequence:
+            return _reply(request, 400)
+        if self.waiting:
+            self.flush()
+        self.waiting, self.after = request, after
+        if after < self.sequence:
+            self.flush()
+        else:
+            self.poll_timer = reactor.callLater(12, self.flush)
+            request.notifyFinish().addErrback(lambda _: self._forget(request))
+
+    def _forget(self, request):
+        if self.waiting is request:
+            _cancel(self.poll_timer)
+            self.waiting = None
+
+    def flush(self, status=200):
+        if self.waiting:
+            request, self.waiting = self.waiting, None
+            _cancel(self.poll_timer)
+            messages = [m for m in self.messages if m["id"] > self.after]
+            _reply(request, status, {"messages": messages} if status == 200 else None)
+
+    def command(self, request, text):
+        if (not isinstance(text, str) or not 1 <= len(text.strip()) <= 400
+                or re.search(r"[\x00-\x1f\x7f\ud800-\udfff]", text)):
+            return _reply(request, 400)
+        now = monotonic()
+        while self.sent and self.sent[0] < now - 1:
+            self.sent.popleft()
+        if len(self.sent) >= 5:
+            return _reply(request, 429)
+        self.sent.append(now)
+        self.sessionhandler.data_in(self, text=text.strip())
+        _reply(request, 200, {"ok": True})
+
+    def data_out(self, **kwargs):
+        self.sessionhandler.data_out(self, **kwargs)
+
+    def send_text(self, text=None, *args, **kwargs):
+        if text:
+            line = parse_ansi(str(text), strip_ansi=True, mxp=False).strip()
+            if line:
+                self.sequence += 1
+                self.messages.append({"id": self.sequence, "text": line[:8192]})
+                self.flush()
+
+    send_prompt = send_text
+
+    def send_default(self, *args, **kwargs):
+        # Never expose other protocols' control packets to this client.
+        pass
+
+
+class MiniResource(Resource):
+    isLeaf = True
+
+    def __init__(self, handler):
+        super().__init__()
+        self.handler = handler
+        self.active = {}
+        self.verifying = 0
+
+    def render_POST(self, request):
+        request.setHeader(b"Content-Type", b"application/json; charset=utf-8")
+        request.setHeader(b"Cache-Control", b"no-store")
+        try:
+            self._handle(request)
+        except (ValueError, RecursionError):
+            _reply(request, 400)
+        except Exception:
+            _reply(request, 503)
+        return NOT_DONE_YET
+
+    def _handle(self, request):
+        auth = request.getHeader("authorization") or ""
+        if not re.fullmatch(r"Bearer [a-f0-9]{64}", auth):
+            return _reply(request, 401)
+        if request.postpath not in ([b"login"], [b"poll"], [b"send"], [b"close"]):
+            return _reply(request, 404)
+        action = request.postpath[0]
+        data = json.loads(request.content.read(4097))
+        fields = {b"poll": {"after"}, b"send": {"text"}}.get(action, set())
+        if not isinstance(data, dict) or set(data) != fields:
+            return _reply(request, 400)
+        if action == b"login":
+            # Keep capacity available for normal website and game services.
+            pending = self.verifying + sum(s.login is not None for s in self.active.values())
+            if self.verifying >= 6 or pending >= 8 or len(self.active) + self.verifying >= 128:
+                return _reply(request, 503)
+            self.verifying += 1
+            worker = threads.deferToThread(verify_mini, auth)
+            worker.addBoth(self._verified, request)
+            return
+        session = self.active.get(auth[7:])
+        if not session or not session.logged_in or session.login:
+            return _reply(request, 409)
+        if action == b"close":
+            session.close()
+            return _reply(request, 200, {"ok": True})
+        if monotonic() - session.started >= 3600:
+            session.close()
+            return _reply(request, 409)
+        session.refresh()
+        if action == b"poll":
+            return session.poll(request, data["after"])
+        session.command(request, data["text"])
+
+    def _verified(self, result, request):
+        self.verifying -= 1
+        if request.finished or request._disconnected:
+            return
+        if not isinstance(result, str):
+            status = result.value.status if result.check(LoginError) else 503
+            return _reply(request, status)
+        try:
+            MiniSession(self, request, result)
+        except Exception:
+            _reply(request, 503)

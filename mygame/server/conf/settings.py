@@ -54,6 +54,7 @@ LOCALE_PATHS = [os.path.join(GAME_DIR, "locale"), *LOCALE_PATHS]
 COMMAND_PARSER = "server.conf.cmdparser.cmdparser"
 SEARCH_AT_RESULT = "server.conf.at_search.at_search_result"
 SERVER_SESSION_CLASS = "server.conf.serversession.ServerSession"
+INSTALLED_APPS = [*INSTALLED_APPS, "mini"]
 
 if os.environ.get("EVENNIA_PRODUCTION") == "1":
     from server.conf.production import *

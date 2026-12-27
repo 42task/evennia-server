@@ -85,6 +85,29 @@ def localize(text):
 
 
 class ServerSession(BaseServerSession):
+    def at_sync(self):
+        super().at_sync()
+        # Only the private Portal protocol can set these session properties.
+        # Wait until portal_connect has inserted this session into the handler.
+        if self.protocol_key == "wechat-mini" and not self.logged_in:
+            from twisted.internet import reactor
+
+            reactor.callLater(0, self._join_mini)
+
+    def _join_mini(self):
+        if self.logged_in or self.sessionhandler.get(self.sessid) is not self:
+            return
+        try:
+            from mini.accounts import login_mini
+
+            login_mini(self, self.suid)
+            self.data_out(mini_ready="ok")
+        except Exception as exc:
+            from evennia.utils import logger
+
+            logger.log_err(f"Mini login failed ({type(exc).__name__})")
+            self.sessionhandler.disconnect(self)
+
     def data_out(self, **kwargs):
         value = kwargs.get("text")
         if isinstance(value, (tuple, list)) and value:

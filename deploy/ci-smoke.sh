@@ -7,18 +7,29 @@ python=${PYTHON:-python3}
 run_id="mud-check-$$"
 db="$run_id-db"
 game="$run_id-game"
+identity="$run_id-identity"
 state_dir=$(mktemp -d)
 cleanup() {
   if [ "$?" != 0 ]; then
     docker logs --tail 60 "$game" 2>&1 || true
   fi
-  docker container rm -f -v "$game" "$db" >/dev/null 2>&1 || true
+  docker container rm -f -v "$game" "$db" "$identity" >/dev/null 2>&1 || true
   docker network rm "$run_id" >/dev/null 2>&1 || true
-  rm -f "$state_dir/account.json"
+  rm -f "$state_dir/account.json" "$state_dir/cert.pem" "$state_dir/fixture.key"
   rmdir "$state_dir"
 }
 trap cleanup EXIT
 docker network create "$run_id" >/dev/null
+# Only this disposable Docker network resolves the issuer to a fixture.
+# The application uses its real verification path without a test login switch.
+openssl req -newkey rsa:2048 -nodes -x509 -days 1 -subj /CN=g.4mr.cn \
+  -addext subjectAltName=DNS:g.4mr.cn -keyout "$state_dir/fixture.key" \
+  -out "$state_dir/cert.pem" 2>/dev/null
+chmod 644 "$state_dir/cert.pem" "$state_dir/fixture.key"
+docker run -d --platform linux/amd64 --network "$run_id" --network-alias g.4mr.cn \
+  --name "$identity" --entrypoint python --cap-drop ALL --security-opt no-new-privileges \
+  -v "$state_dir/cert.pem:/cert.pem:ro" -v "$state_dir/fixture.key:/fixture.key:ro" \
+  -v "$PWD/deploy/ci-identity.py:/fixture.py:ro" "$image" /fixture.py >/dev/null
 docker run -d --name "$db" --network "$run_id" --tmpfs /var/lib/mysql:rw,size=550m \
   -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=evennia -e MYSQL_USER=evennia \
   -e MYSQL_PASSWORD=disposable-instance-only mysql:8.0 \
@@ -32,6 +43,7 @@ docker exec "$db" mysqladmin --silent -h127.0.0.1 ping
 docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
   -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 640m \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 96 \
+  -v "$state_dir/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem \
   -e EVENNIA_DB_HOST="$db" -e EVENNIA_DB_PASSWORD=disposable-instance-only \
   -e EVENNIA_SECRET_KEY="$(openssl rand -hex 32)" "$image" >/dev/null
 verify_round() {

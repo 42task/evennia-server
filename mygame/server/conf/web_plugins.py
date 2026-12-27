@@ -38,4 +38,11 @@ def at_webproxy_root_creation(web_root):
             primarily for new protocol development, but suitable
             for other shenanigans.
     """
+    from django.conf import settings
+
+    if getattr(settings, "MINI_LOGIN_ENABLED", False):
+        import evennia
+        from server.conf.mini_portal import MiniResource
+
+        web_root.putChild(b"mini", MiniResource(evennia.PORTAL_SESSION_HANDLER))
     return web_root

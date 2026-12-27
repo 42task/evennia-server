@@ -80,6 +80,61 @@ def expect(ws, expected, command=None):
     raise RuntimeError(f"「{label}」未返回预期的中文内容")
 
 
+def mini_request(base, action, status, token=None, **data):
+    cls = http.client.HTTPSConnection if base.scheme == "https" else http.client.HTTPConnection
+    client = cls(base.hostname, base.port, timeout=24)
+    try:
+        headers = {"Content-Type": "application/json"}
+        if token:
+            headers["Authorization"] = "Bearer " + token
+        client.request("POST", f"/mud/mini/{action}", json.dumps(data), headers)
+        response = client.getresponse()
+        if response.status != status or "no-store" not in response.getheader("Cache-Control", ""):
+            raise RuntimeError(f"小程序 {action} 预期 {status}，实际 HTTP {response.status}")
+        return json.loads(response.read())
+    finally:
+        client.close()
+
+
+def check_mini(base, mode):
+    mini_request(base, "login", 401)
+    if mode == "read":
+        return
+    # Only run fixture credentials against the disposable local deployment.
+    mini_request(base, "login", 401, "c" * 64)
+    mini_request(base, "login", 403, "b" * 64)
+    mini_request(base, "login", 400, "a" * 64, openid="ignored")
+    token = mini_request(base, "login", 200, "a" * 64)["token"]
+    if not re.fullmatch(r"[a-f0-9]{64}", token) or token == "a" * 64:
+        raise RuntimeError("未建立独立游戏会话")
+    after = 0
+
+    def wait_for(phrase, command=None):
+        nonlocal after
+        if command:
+            mini_request(base, "send", 200, token, text=command)
+        deadline = time.monotonic() + 14
+        while time.monotonic() < deadline:
+            messages = mini_request(base, "poll", 200, token, after=after)["messages"]
+            for item in messages:
+                if item["id"] <= after:
+                    raise RuntimeError("游戏消息序号重复")
+                after = item["id"]
+                if phrase in "".join(item["text"].split()):
+                    return
+        raise RuntimeError(f"未收到小程序游戏内容「{phrase}」")
+
+    if mode == "create":
+        wait_for("你立在高高的海崖上")
+        wait_for("你牢牢记下了小路的起点", "爬树")
+        wait_for("眼前是一座结实的木屋", "北")
+        wait_for("临河客栈的大堂里", "进店")
+    wait_for("掌柜笑眯眯地擦着一只锡杯", "看 掌柜")
+    mini_request(base, "close", 200, token)
+    mini_request(base, "poll", 409, token, after=after)
+    print("小程序身份、手机号、首次入场或重启续玩、指令和退出验证通过。", flush=True)
+
+
 def play(ws, mode, state):
     if mode == "create":
         user = "MudCI" + secrets.token_hex(6)
@@ -145,6 +200,7 @@ def main():
         parser.error("只读模式无需 --state")
 
     check_client(base, args.commit)
+    check_mini(base, args.mode)
     print("镜像版本匹配。中文网页和客户端脚本检查通过。", flush=True)
     protocol = "wss" if base.scheme == "https" else "ws"
     with connect(
