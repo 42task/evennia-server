@@ -34,8 +34,10 @@ docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 96 \
   -e EVENNIA_DB_HOST="$db" -e EVENNIA_DB_PASSWORD=disposable-instance-only \
   -e EVENNIA_SECRET_KEY="$(openssl rand -hex 32)" "$image" >/dev/null
-origin="http://$(docker port "$game" 8080/tcp)/mud/"
 verify_round() {
+  # Docker can reassign an ephemeral host port on restart.
+  local origin
+  origin="http://$(docker port "$game" 8080/tcp)/mud/"
   for i in {1..120}; do
     if ! docker inspect -f '{{.State.Running}}' "$game" | grep -qx true; then return 1; fi
     if curl -fsS --max-time 3 "${origin}version.json" >/dev/null 2>&1 && docker exec "$game" python /opt/evennia/deploy/runtime/healthcheck.py; then
