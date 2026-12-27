@@ -24,7 +24,7 @@ WORDS = {
 # Don't split room/exit names such as “开始冒险” or free-form speech.
 VERBS = sorted((
     "观察", "查看", "看看", "看", "帮助", "提示", "读", "阅读", "拿起", "拾取", "捡起", "捡",
-    "拿", "取", "丢下", "丢", "放下", "扔掉", "攻击", "刺击", "劈砍", "掌柜", "移动",
+    "拿", "取", "丢下", "丢", "放下", "扔掉", "攻击", "刺击", "劈砍", "掌柜", "幽灵", "对话", "移动",
     "点燃", "爬上", "说话", "说", "动作", "悄悄话", "耳语", "私信", "给",
 ), key=len, reverse=True)
 DIRECTION = re.compile(r"^(?:往|向|朝|走向|走)?([东南西北上下])(?:边|面|方|走|去|行|前进)?$")
@@ -49,13 +49,13 @@ def normalize(raw):
     stem, slash, switches = verb.partition("/")
     if slash and stem in ("频道", "私信", "别名", "样式", "设置"):
         return f"{WORDS[stem]}/{switches} {rest.replace('＝', '=', 1)}".strip()
-    if verb not in WORDS and verb != "掌柜":
+    if verb not in WORDS and verb not in ("掌柜", "幽灵", "对话"):
         for prefix in VERBS:
             if raw.startswith(prefix) and len(raw) > len(prefix):
                 verb, rest = prefix, raw[len(prefix):].lstrip()
                 break
-    if verb == "掌柜":
-        return "掌柜 " + rest.lstrip("，,：: ")
+    if verb in ("掌柜", "幽灵", "对话"):
+        return (verb + " " + rest.lstrip("，,：: ")).strip()
     command = WORDS.get(verb, verb)
     if command in ("look", "tutorial"):
         if rest in ("我", "自己", "本人", "我自己"):

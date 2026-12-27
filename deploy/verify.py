@@ -107,8 +107,14 @@ def play(ws, mode, state):
             raise RuntimeError("无法识别领取的武器")
         weapon = match[1]
 
-    # Inspect the actual NPC object. Sending it a question would call the paid model.
+    # The disposable CI environment has no provider key. Verify the actual
+    # command routes on both sides of a restart, without a billable call.
     expect(ws, "掌柜笑眯眯地擦着一只锡杯", "看 掌柜")
+    expect(ws, "可对话掌柜（可传音）", "对话")
+    expect(ws, "已清空你与掌柜的本地对话记忆", "对话 掌柜 清空记忆")
+    expect(ws, "这里没有这个交谈对象", "幽灵 你好")
+    expect(ws, "交谈不会让幽灵停止攻击", "帮助 对话")
+    print("NPC 列表、独立记忆清除、幽灵同场限制与帮助检查通过。", flush=True)
     expect(ws, "临河客栈生命20／20", "状态")
     expect(ws, "随身物品" + weapon, "背包")
     if mode == "create":

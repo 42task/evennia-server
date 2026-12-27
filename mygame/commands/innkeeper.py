@@ -1,41 +1,67 @@
-"""Chat privately with the innkeeper from anywhere in the tutorial."""
+"""Talk only to opted-in NPCs, never forward ordinary player chat."""
+
+import re
 
 from commands.command import Command
+from world.dialogue import DeepSeekDialogue
 
 
 class CmdInnkeeper(Command):
     """
-    和旅店掌柜私聊，身在别处也能传音。
+    输入「对话」列出可交流的角色。掌柜可以传音，其他角色需在附近。
 
     掌柜 今晚还有空房吗？
-    掌柜 我叫阿舟，去旅店怎么走？
-    掌柜 清空记忆
-
-    对话由 深度求索 生成。最近六轮按角色临时保存，重载后清空。
+    对话 幽灵 你在守护什么？
+    幽灵 清空记忆
     """
 
     key = "talk"
-    aliases = ["掌柜"]
+    aliases = ["对话", "掌柜", "幽灵"]
     arg_regex = r"(?:\s|$)"
 
     def func(self):
         from typeclasses.ai_npc import ensure_innkeeper
 
+        caller = self.caller
         speech = self.args.strip()
-        if self.cmdstring != "掌柜":
-            target, _, speech = speech.partition(" ")
-            if target.lower() not in ("掌柜", "老板", "innkeeper"):
-                self.caller.msg("试试「掌柜 今晚还有空房吗？」")
-                return
-            speech = speech.lstrip(" =")
-        if not speech:
-            self.caller.msg(
-                "掌柜在临河客栈，随处可传音。试试 |w掌柜 我怎么去你店里？|n\n"
-                "对话由 深度求索 生成。输入 |w掌柜 清空记忆|n 清空本地记忆。"
+        if self.cmdstring in ("掌柜", "幽灵"):
+            target = self.cmdstring
+        else:
+            parts = re.split(r"[\s=＝，,：:]+", speech, maxsplit=1)
+            target, speech = parts if len(parts) == 2 else (speech, "")
+
+        # Inspect only objects that explicitly implement the NPC dialogue mixin.
+        nearby = [
+            obj for obj in (caller.location.contents if caller.location else [])
+            if isinstance(obj, DeepSeekDialogue) and obj.can_talk_to(caller)
+        ]
+        if not target:
+            names = [obj.key for obj in nearby if obj.key != "掌柜"]
+            self.msg(
+                "可对话　" + "、".join(["掌柜（可传音）", *names])
+                + "\n输入「对话 名字 内容」私聊。交谈不会暂停战斗。"
+                + "\n开启智能对话时，你的提问、所在地点和与该角色最近六轮对话会发给深度求索。"
             )
             return
-        npc = ensure_innkeeper()
-        if npc is None:
-            self.caller.msg("还没找到临河客栈，请确认已加载教学世界。")
+
+        name = target.casefold()
+        if name in ("掌柜", "老板", "innkeeper"):
+            npc = ensure_innkeeper()
+            if npc is None:
+                self.msg("还没找到临河客栈，请确认已加载教学世界。")
+                return
+        else:
+            matches = [
+                obj for obj in nearby
+                if name in {alias.casefold() for alias in (obj.key, *obj.aliases.all())}
+            ]
+            if len(matches) != 1:
+                self.msg("这里没有这个交谈对象。输入「对话」查看附近的人物。" if not matches
+                         else "这里有多个同名角色，请用不同的别名指定交谈对象。")
+                return
+            npc = matches[0]
+
+        if not speech:
+            self.msg(f"输入「对话 {npc.key} 你好」私聊，或「对话 {npc.key} 清空记忆」。")
             return
-        npc.at_talked_to(speech, self.caller)
+        npc.at_talked_to(speech, caller)

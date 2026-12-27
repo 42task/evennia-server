@@ -14,6 +14,16 @@
 
 生产只运行一个副本。初始化会在专用库中写入归属标记，拒绝操作不带标记的非空库。首个系统账号禁止登录。默认不启用付费模型，不提供管理站点或公网 Telnet。原版教程的许可见 [LICENSE](mygame/world/tutorial/LICENSE.txt)。
 
+## NPC 对话
+
+输入「对话」查看当前可交流的角色。掌柜可以传音，例如「掌柜 路怎么走？」。幽灵必须在场且存活，例如「对话 幽灵 你在守护什么？」。幽灵的巡逻与攻击照常进行。回复只发给提问者，模型不能执行命令。每对玩家角色与 NPC 保留最近六轮成功对话，重启后清空。用「掌柜 清空记忆」或「幽灵 清空记忆」分别清除。
+
+生产默认关闭，未配置密钥时返回固定台词。启用时将 [Compose 模板](deploy/compose.portainer.yml) 更新到独立的 Evennia Stack，在 Portainer 环境变量中填写 `DEEPSEEK_API_KEY` 并重新部署。只修改镜像不会为存量 Stack 新增变量。密钥留在服务器，禁止写入仓库、镜像或客户端。模型使用 `deepseek-flash`。玩家主动向 NPC 提问时才会发送提问、已知地点名、角色设定和对应对话历史，普通聊天不会转发。请提醒玩家不要输入敏感信息。
+
+生产按账号共享 6 秒冷却。单实例全服默认每天最多请求 300 次，可在 Stack 中配置 `DEEPSEEK_DAILY_LIMIT`。设为 0 暂停付费调用。按北京时间自然日统计，请求发出前计数，失败也占一次，已用次数保存在 Evennia 数据库。实际费用取决于模型用量。
+
+新增 NPC 可继承 `typeclasses.ai_npc.DeepSeekNPC` 并设置 `persona`，或给实例指定 `db.prompt_prefix`。已有行为的怪物可像 `world.tutorial.mob.Mob` 一样混入 `world.dialogue.DeepSeekDialogue`。两种方法都支持「对话 名字 内容」，默认只允许当面交谈。
+
 ## 验证和回退
 
 在装好 Docker、Python 3.12、`websockets==15.0.1` 的环境中执行以下命令。临时容器只向本机开放游戏端口。

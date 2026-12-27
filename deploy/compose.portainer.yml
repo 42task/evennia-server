@@ -18,6 +18,8 @@ services:
       EVENNIA_DB_HOST: ${EVENNIA_DB_HOST:?Database endpoint required}
       EVENNIA_DB_PASSWORD: ${EVENNIA_DB_PASSWORD:?Database password required}
       EVENNIA_SECRET_KEY: ${EVENNIA_SECRET_KEY:?Game secret required}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_DAILY_LIMIT: ${DEEPSEEK_DAILY_LIMIT:-300}
     networks: [proxy]
     logging:
       driver: json-file

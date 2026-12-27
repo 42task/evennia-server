@@ -8,6 +8,8 @@ import random
 from evennia import CmdSet, Command, logger, search_object
 from evennia.contrib.tutorials.tutorial_world import mob as original
 
+from world.dialogue import DeepSeekDialogue
+
 from .objects import TutorialObject
 
 
@@ -44,10 +46,17 @@ class MobCmdSet(CmdSet):
         self.add(CmdMobOnOff())
 
 
-class Mob(TutorialObject, original.Mob):
+class Mob(DeepSeekDialogue, TutorialObject, original.Mob):
     """保持原有怪物的属性和定时器回调名，兼容已创建的幽灵。"""
 
     __applabel__ = "tutorial_zh"
+    persona = (
+        "你是雾中的守卫幽灵，永世巡守海崖古堡。你对生者抱有敌意，惜字如金。"
+        "你记得守卫的誓言，也见过方尖碑、神殿和墓穴。可以给隐晦线索，"
+        "不可揭示谜底。说话不会中断巡逻或攻击，不承诺放行、停战或交出宝物。"
+    )
+    waiting_line = "雾气低低地嘶鸣，仿佛在拼凑一句古老的誓言……"
+    quiet_line = "幽灵在雾中低语：“生者，退下。”"
 
     def at_object_creation(self):
         super().at_object_creation()
