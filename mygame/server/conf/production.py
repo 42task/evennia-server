@@ -14,7 +14,7 @@ DEBUG = False
 SECRET_KEY = _required("EVENNIA_SECRET_KEY", 50)
 DATABASES = {
     "default": {
-        "ENGINE": "django.db.backends.mysql",
+        "ENGINE": "server.conf.mysql",
         "NAME": "evennia",
         "USER": "evennia",
         "PASSWORD": _required("EVENNIA_DB_PASSWORD", 16),
