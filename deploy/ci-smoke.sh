@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# A disposable network and schema. No credentials from a real deployment.
+image=${1:?image name}
+commit=${2:?expected revision}
+python=${PYTHON:-python3}
+run_id="mud-check-$$"
+db="$run_id-db"
+game="$run_id-game"
+state_dir=$(mktemp -d)
+cleanup() {
+  if [ "$?" != 0 ]; then
+    docker logs --tail 60 "$game" 2>&1 || true
+  fi
+  docker container rm -f -v "$game" "$db" >/dev/null 2>&1 || true
+  docker network rm "$run_id" >/dev/null 2>&1 || true
+  rm -f "$state_dir/account.json"
+  rmdir "$state_dir"
+}
+trap cleanup EXIT
+docker network create "$run_id" >/dev/null
+docker run -d --name "$db" --network "$run_id" --tmpfs /var/lib/mysql:rw,size=550m \
+  -e MYSQL_RANDOM_ROOT_PASSWORD=yes -e MYSQL_DATABASE=evennia -e MYSQL_USER=evennia \
+  -e MYSQL_PASSWORD=disposable-instance-only mysql:8.0 \
+  --performance-schema=OFF --innodb-buffer-pool-size=64M \
+  --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/dev/null
+for i in {1..90}; do
+  if docker exec "$db" mysqladmin --silent -h127.0.0.1 ping >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+docker exec "$db" mysqladmin --silent -h127.0.0.1 ping
+docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
+  -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 640m \
+  --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 96 \
+  -e EVENNIA_DB_HOST="$db" -e EVENNIA_DB_PASSWORD=disposable-instance-only \
+  -e EVENNIA_SECRET_KEY="$(openssl rand -hex 32)" "$image" >/dev/null
+origin="http://$(docker port "$game" 8080/tcp)/mud/"
+verify_round() {
+  for i in {1..120}; do
+    if ! docker inspect -f '{{.State.Running}}' "$game" | grep -qx true; then return 1; fi
+    if curl -fsS --max-time 3 "${origin}version.json" >/dev/null 2>&1 && docker exec "$game" python /opt/evennia/deploy/runtime/healthcheck.py; then
+      "$python" deploy/verify.py "$origin" --commit "$commit" --mode "$1" --state "$state_dir/account.json"
+      return
+    fi
+    sleep 2
+  done
+  echo "Readiness timeout" >&2
+  return 1
+}
+verify_round create
+docker restart -t 25 "$game" >/dev/null
+verify_round resume

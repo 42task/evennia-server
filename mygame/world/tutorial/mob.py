@@ -1,0 +1,98 @@
+"""幽灵沿用 Evennia 教学世界的巡逻、追击、战斗与复活逻辑。
+
+Original tutorial world by Griatch. See LICENSE.txt in this package.
+"""
+
+import random
+
+from evennia import CmdSet, Command, logger, search_object
+from evennia.contrib.tutorials.tutorial_world import mob as original
+
+from .objects import TutorialObject
+
+
+class CmdMobOnOff(Command):
+    """唤醒怪物 幽灵
+    停用怪物 幽灵
+
+    供建造者调试教学世界中的怪物。
+    """
+
+    key = "mobon"
+    aliases = ["moboff", "唤醒怪物", "停用怪物"]
+    locks = "cmd:superuser()"
+    help_category = "教学世界"
+
+    def func(self):
+        if not self.args.strip():
+            self.caller.msg("请输入「唤醒怪物 幽灵」或「停用怪物 幽灵」。")
+            return
+        mob = self.caller.search(self.args.strip())
+        if not mob:
+            return
+        if not isinstance(mob, Mob):
+            self.caller.msg("它并非教学世界里的怪物。")
+            return
+        if self.cmdstring in ("mobon", "唤醒怪物"):
+            mob.set_alive()
+        else:
+            mob.set_dead()
+
+
+class MobCmdSet(CmdSet):
+    def at_cmdset_creation(self):
+        self.add(CmdMobOnOff())
+
+
+class Mob(TutorialObject, original.Mob):
+    """保持原有怪物的属性和定时器回调名，兼容已创建的幽灵。"""
+
+    __applabel__ = "tutorial_zh"
+
+    def at_object_creation(self):
+        super().at_object_creation()
+        self.cmdset.remove(original.MobCmdSet)
+        self.cmdset.add(MobCmdSet, persistent=True)
+        self.db.desc_alive = "它在四周徘徊。"
+        self.db.desc_dead = "它倒在地上一动不动。"
+        self.db.send_defeated_to = "tut#08"
+        self.db.defeat_msg = "你支撑不住，倒在地上。"
+        self.db.defeat_msg_room = "%s支撑不住，倒在地上。"
+        self.db.weapon_ineffective_msg = "你的武器从对手身上穿了过去，几乎没能伤到它！"
+        self.db.death_msg = f"最后一击落下，{self.key}化作一缕轻烟。"
+        self.db.hit_msg = f"{self.key}痛苦地扭动着，发出一声惨叫。"
+        self.db.irregular_msgs = ["敌人警觉地四下张望。", "敌人换了个架势。"]
+        self.db.tutorial_info = "怪物会根据周围的动静切换状态，由定时器驱动巡逻和攻击。"
+
+    def announce_move_from(self, destination, **kwargs):
+        if self.location:
+            self.location.msg_contents(
+                "幽灵卷成一团浓雾，飘向{dest}。", mapping={"dest": destination}, exclude=self
+            )
+
+    def announce_move_to(self, source_location, **kwargs):
+        if self.location:
+            self.location.msg_contents("一阵寒气袭来，雾中浮现出幽灵的身影。", exclude=self)
+
+    def do_attack(self, *args, **kwargs):
+        """按原版的三刺两砍选招。索敌用存档名，旁观者看到角色的中文显示名。"""
+        if random.random() < 0.01 and self.db.irregular_msgs:
+            self.location.msg_contents(random.choice(self.db.irregular_msgs))
+        target = self._find_target(self.location)
+        if not target:
+            self.start_hunting()
+            return
+        strike = random.choice(("thrust", "pierce", "stab", "slash", "chop"))
+        self.execute_cmd(f"{strike} {target.key}")
+        health = target.db.health
+        if health is None or health > 0:
+            return
+        target.msg(self.db.defeat_msg)
+        self.location.msg_contents(
+            self.db.defeat_msg_room % "{victim}", mapping={"victim": target}, exclude=target
+        )
+        destinations = search_object(self.db.send_defeated_to)
+        if destinations:
+            target.move_to(destinations[0], quiet=True)
+        else:
+            logger.log_err("未找到战败传送地点。")

@@ -1,0 +1,43 @@
+# Standalone Portainer stack: evennia. Only the verified publish alias goes live.
+services:
+  game:
+    image: hkccr.ccs.tencentyun.com/gdgeek/evennia-server:publish
+    pull_policy: always
+    platform: linux/amd64
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 25s
+    mem_limit: 640m
+    cpus: "0.75"
+    pids_limit: 96
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    environment:
+      EVENNIA_DB_HOST: ${EVENNIA_DB_HOST:?Database endpoint required}
+      EVENNIA_DB_PASSWORD: ${EVENNIA_DB_PASSWORD:?Database password required}
+      EVENNIA_SECRET_KEY: ${EVENNIA_SECRET_KEY:?Game secret required}
+    networks: [proxy]
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"
+    labels:
+      com.centurylinklabs.watchtower.enable: "true"
+      traefik.enable: "true"
+      traefik.docker.network: proxy
+      traefik.http.routers.evennia-mud.rule: 'Host(`g.4mr.cn`) && (Path(`/mud`) || PathPrefix(`/mud/`))'
+      traefik.http.routers.evennia-mud.priority: "110"
+      traefik.http.routers.evennia-mud.entrypoints: websecure
+      traefik.http.routers.evennia-mud.tls: "true"
+      traefik.http.routers.evennia-mud.service: evennia-mud
+      traefik.http.services.evennia-mud.loadbalancer.server.port: "8080"
+      traefik.http.services.evennia-mud.loadbalancer.healthcheck.path: /mud/static/client_zh.js
+      traefik.http.services.evennia-mud.loadbalancer.healthcheck.hostname: g.4mr.cn
+      traefik.http.services.evennia-mud.loadbalancer.healthcheck.interval: 30s
+networks:
+  proxy:
+    external: true
+    name: proxy

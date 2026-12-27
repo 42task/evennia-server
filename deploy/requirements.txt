@@ -1,0 +1,3 @@
+evennia==6.1.0
+Django==6.0.11
+mysqlclient==2.2.7

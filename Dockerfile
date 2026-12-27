@@ -1,0 +1,35 @@
+FROM python:3.12-slim-bookworm AS py_build
+WORKDIR /build
+COPY deploy/requirements.txt ./
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev default-libmysqlclient-dev pkg-config && \
+    pip install --no-cache-dir --no-compile --prefix=/runtime -r requirements.txt
+
+FROM node:22.23.3-alpine AS mud_assets
+WORKDIR /assets
+COPY deploy/webproxy/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY deploy/webproxy/vendor.mjs ./
+RUN node vendor.mjs
+
+FROM python:3.12-slim-bookworm AS runtime
+RUN apt-get update && apt-get install -y --no-install-recommends nginx libmariadb3 ca-certificates && \
+    rm -rf /var/lib/apt/lists/* && \
+    groupadd -g 10001 evennia && useradd -m -g 10001 -u 10001 evennia
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DJANGO_SETTINGS_MODULE=server.conf.settings \
+    EVENNIA_PRODUCTION=1 PYTHONPATH=/opt/evennia/mygame
+WORKDIR /opt/evennia/mygame
+COPY --from=py_build /runtime/ /usr/local/
+COPY --from=mud_assets /assets/vendor/ /opt/evennia/deploy/webproxy/vendor/
+COPY deploy/webproxy/nginx.conf deploy/webproxy/connection.js /opt/evennia/deploy/webproxy/
+COPY deploy/runtime/*.py /opt/evennia/deploy/runtime/
+COPY mygame/ ./
+ARG GIT_COMMIT=local
+LABEL org.opencontainers.image.revision=$GIT_COMMIT
+RUN python -c 'import os,json; print(json.dumps(dict(gitCommit=os.environ["GIT_COMMIT"])))' > /opt/evennia/deploy/webproxy/version.json
+RUN test ! -e server/conf/secret_settings.py && test ! -e server/evennia.db3 && \
+    touch server/conf/secret_settings.py && \
+    mkdir -p server/.static server/logs && chown 10001:10001 server server/.static server/logs
+USER 10001:10001
+EXPOSE 8080
+HEALTHCHECK --interval=30s --timeout=8s --start-period=180s --retries=3 CMD ["python", "/opt/evennia/deploy/runtime/healthcheck.py"]
+ENTRYPOINT ["python", "/opt/evennia/deploy/runtime/entrypoint.py"]

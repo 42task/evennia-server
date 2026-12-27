@@ -1,0 +1,85 @@
+name: Evennia CI and deployment
+on:
+  push:
+    branches: [develop, main, publish]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: evennia-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  IMAGE: hkccr.ccs.tencentyun.com/gdgeek/evennia-server
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python -m pip install websockets==15.0.1
+      - name: Validate isolated stack
+        env:
+          EVENNIA_DB_HOST: mysql
+          EVENNIA_DB_PASSWORD: local-placeholder
+          EVENNIA_SECRET_KEY: local-placeholder
+        run: docker compose -p evennia -f deploy/compose.portainer.yml config --quiet
+      - name: Authenticate to Tencent Hong Kong
+        if: github.event_name != 'pull_request' && github.repository == '42task/evennia-server'
+        uses: docker/login-action@v4
+        with:
+          registry: hkccr.ccs.tencentyun.com
+          username: ${{ secrets.TENCENT_DOCKER_USERNAME }}
+          password: ${{ secrets.TENCENT_DOCKER_PASSWORD }}
+      - name: Build development image or fetch exact tested revision
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF_NAME" =~ ^(main|publish)$ ]]; then
+            docker pull "$IMAGE:sha-$GITHUB_SHA"
+          else
+            docker build --platform linux/amd64 --provenance=false --build-arg GIT_COMMIT="$GITHUB_SHA" -t "$IMAGE:sha-$GITHUB_SHA" .
+          fi
+          test "$(docker image inspect "$IMAGE:sha-$GITHUB_SHA" -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+      - name: Deploy isolated MySQL 8 environment, test gameplay, restart and resume
+        run: bash deploy/ci-smoke.sh "$IMAGE:sha-$GITHUB_SHA" "$GITHUB_SHA"
+      - name: Promote only the tested image to the requested branch
+        if: github.event_name != 'pull_request' && github.repository == '42task/evennia-server'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
+          source="$IMAGE:sha-$GITHUB_SHA"
+          tags=("$GITHUB_REF_NAME")
+          case "$GITHUB_REF_NAME" in
+            develop) docker push "$source" ;;
+            main) ;;
+            publish) tags+=(latest) ;;
+            *) exit 1 ;;
+          esac
+          expected=$(docker image inspect --format '{{.Id}}' "$source")
+          for tag in "${tags[@]}"; do
+            docker tag "$source" "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+            docker pull "$IMAGE:$tag"
+            test "$(docker image inspect --format '{{.Id}}' "$IMAGE:$tag")" = "$expected"
+          done
+      - name: Verify Watchtower rollout and the existing games
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/publish' && github.repository == '42task/evennia-server'
+        run: |
+          for attempt in {1..60}; do
+            if curl -fsS --max-time 8 https://g.4mr.cn/mud/version.json | jq -e --arg sha "$GITHUB_SHA" '.gitCommit == $sha' >/dev/null; then
+              if python deploy/verify.py https://g.4mr.cn/mud/ --commit "$GITHUB_SHA"; then
+                curl -fsS --max-time 10 https://g.4mr.cn/health | jq -e '.ok'
+                curl -fsS --max-time 10 https://g.4mr.cn/gb -o /dev/null
+                exit 0
+              fi
+            fi
+            sleep 12
+          done
+          exit 1

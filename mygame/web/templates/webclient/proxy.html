@@ -1,0 +1,44 @@
+{% load static %}
+<!doctype html>
+<html lang="zh-CN" data-bs-theme="dark" data-websocket-url="{{ websocket_url }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ game_name }}</title>
+    <link rel="icon" href="{% static 'website/images/evennia_logo.png' %}">
+    <link rel="stylesheet" href="{% static 'vendor/bootstrap.min.css' %}">
+    <link rel="stylesheet" href="{% static 'webclient/css/webclient.css' %}">
+    <link rel="stylesheet" href="{% static 'webclient/css/custom.css' %}">
+    <link rel="stylesheet" href="{% static 'vendor/goldenlayout-base.css' %}">
+    <link rel="stylesheet" href="{% static 'vendor/goldenlayout-dark-theme.css' %}">
+    <link rel="stylesheet" href="{% static 'webclient/css/goldenlayout.css' %}">
+
+    <script src="{% static 'vendor/jquery.min.js' %}"></script>
+    <script src="{% static 'webclient/js/evennia.js' %}"></script>
+    <script src="{% static 'vendor/goldenlayout.min.js' %}"></script>
+    <script src="{% static 'vendor/favico-0.3.10.min.js' %}"></script>
+    <script src="{% static 'webclient/js/webclient_gui.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/goldenlayout_default_config.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/popups.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/options2.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/message_routing.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/history.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/font.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/notifications.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/goldenlayout.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/is_typing.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/default_in.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/default_out.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/multimedia.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/html.js' %}"></script>
+    <script src="{% static 'webclient/js/plugins/text2html.js' %}"></script>
+    {% block scripts %}{% endblock %}
+</head>
+<body>
+    <noscript class="err">游戏需要浏览器启用脚本。请检查脚本设置后刷新。</noscript>
+    <div id="clientwrapper">
+        <div id="toolbar"></div>
+        <div id="main"><div id="main-sub"><div id="messagewindow"></div></div></div>
+    </div>
+</body>
+</html>

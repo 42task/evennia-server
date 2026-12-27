@@ -1,0 +1,40 @@
+{% extends websocket_url|yesno:"webclient/proxy.html,webclient.html" %}
+{% load static %}
+
+{% block guilib_import %}
+<script>
+    // The notification plugin remembers the title as soon as it loads.
+    document.documentElement.lang = "zh-CN";
+    document.title = "风暴海崖 · 古堡之谜";
+</script>
+{{ block.super }}
+{% endblock %}
+
+{% block scripts %}
+{{ block.super }}
+<style>
+    html[lang="zh-CN"] body {
+        font: 1rem/normal "PingFang SC", "Microsoft YaHei", sans-serif;
+    }
+    .lm_header, .lm_header .lm_tab, .lm_header .lm_title { line-height: 17px; }
+    .lm_header .lm_title { vertical-align: top; }
+    .lm_header #optionsbutton { line-height: 15px; }
+    .content .out, .inputfieldwrapper .inputfield { line-height: 1.7; overflow-wrap: anywhere; }
+    .inputfieldwrapper .inputfield { width: calc(100% - 4rem); resize: none; }
+    .inputfieldwrapper .inputsend { width: 4rem; cursor: pointer; }
+    .inputfieldwrapper .inputsend:hover { color: #fff; background: #333; }
+    .accordion .card { padding: .6rem .9rem; line-height: 1.7; }
+    .accordion .card input, .accordion .card select { margin-right: .5rem; }
+    .typelistsub label, .updatelistsub label { line-height: 1.5; }
+    #noscript > * { display: none; }
+    #noscript::before { content: "游戏需要浏览器启用脚本。请检查脚本设置和网络连接，然后刷新。"; }
+</style>
+{% if websocket_url %}
+<script src="{% static 'connection.js' %}"></script>
+<script src="{% static 'client_zh.js' %}"></script>
+{% else %}
+<script>
+{% include "webclient/client_zh.js" %}
+</script>
+{% endif %}
+{% endblock %}
