@@ -69,16 +69,20 @@ jobs:
             docker pull "$IMAGE:$tag"
             test "$(docker image inspect --format '{{.Id}}' "$IMAGE:$tag")" = "$expected"
           done
-      - name: Verify Watchtower rollout and the existing games
+      - name: Verify Watchtower rollout, shared games and retired bookmarks
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/publish' && github.repository == '42task/evennia-server'
         run: |
           for attempt in {1..60}; do
             if curl -fsS --max-time 8 https://g.4mr.cn/mud/version.json | jq -e --arg sha "$GITHUB_SHA" '.gitCommit == $sha' >/dev/null; then
               if python deploy/verify.py https://g.4mr.cn/mud/ --commit "$GITHUB_SHA"; then
                 curl -fsS --max-time 10 https://g.4mr.cn/health | jq -e '.ok'
-                for route in / /gb /dnd; do
+                for route in / /gb; do
                   test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://g.4mr.cn$route")" = 200
                 done
+                for route in /dnd /dnd/; do
+                  test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' "https://g.4mr.cn$route?from=bookmark")" = "308 https://g.4mr.cn/mud/"
+                done
+                test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' https://g.4mr.cn/api/v1/games/mistbell/table)" = 410
                 exit 0
               fi
             fi
