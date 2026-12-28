@@ -18,7 +18,7 @@ function release(action) {
   try { action(); } catch { /* The platform may already have closed it. */ }
 }
 
-export function createSpeech({ onState, onTranscript, onError }) {
+export function createSpeech({ onState, onTranscript, onError, onSpeaking }) {
   let turn = null;
   let reading = null;
   let disposed = false;
@@ -108,6 +108,7 @@ export function createSpeech({ onState, onTranscript, onError }) {
     release(() => active.player?.destroy());
     release(() => active.controller?.abort());
     if (active.task?.state === 'running') release(() => active.task.abort());
+    release(() => onSpeaking?.(false));
   }
 
   async function read(text) {
@@ -121,6 +122,7 @@ export function createSpeech({ onState, onTranscript, onError }) {
     }
     const active = {};
     reading = active;
+    release(() => onSpeaking?.(true));
     const fail = () => {
       if (reading !== active) return;
       silence();

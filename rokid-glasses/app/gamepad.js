@@ -3,8 +3,12 @@ import { resolve } from './shared/intent.js'
 import { createSpeech } from './voice.js'
 import { createBinding } from './binding.js'
 import { createWorld } from './world.js'
+import { createSoundPlayer } from './sound-player.js'
+import { createScore } from './score.js'
+import { createFoley } from './foley.js'
 
 const READER = 'coast.reader.1'
+const MUSIC = 'coast.music.1', EFFECTS = 'coast.effects.1'
 const slots = id => 'coast.game.1.' + (id ? 'user.' + id : 'guest')
 const busy = a => ['scanning','checking','pending'].includes(a.phase)
 const guest = () => ({ phase:'unbound', message:'可在微信小程序绑定' })
@@ -28,14 +32,44 @@ function pages(s) {
   return facts
 }
 
-export function createGame({paint, storage = globalThis.localStorage, speech = createSpeech, binding = createBinding, portal}) {
+export function createGame({paint, storage = globalThis.localStorage, speech = createSpeech, binding = createBinding, portal, sound=createSoundPlayer()}) {
   let world
   let active = false, checking = false, starting = false, bind, user
   let account = guest(), panel = 'play', pos = 0, quickMenu = false
   let notice = '', timer, voice = 'idle', heard = '', tapTalk = false
   let s = load(null), reader = get(READER) === '1'
+  let music = get(MUSIC)!=='0', effects = get(EFFECTS)!=='0', chatting=false
+  const score=createScore(sound)
+  const foley=createFoley(name=>{if (active && effects) sound.effect(name)})
+  function follow(scene) {
+    if (active) score.follow(music ? scene : null)
+  }
+  function syncSound() {
+    if (active) sound.pause(voice!=='idle' || chatting)
+  }
+  function setSound(isMusic,enabled) {
+    if (isMusic) {
+      music=enabled
+      follow(world ? world.place() : s.scene)
+    } else {
+      effects=enabled
+      if (!enabled) sound.effect('')
+    }
+    if (!world && panel==='menu') open('play')
+    put(isMusic ? MUSIC : EFFECTS,enabled?'1':'0')
+    const message=(enabled?'已开启':'已关闭')+(isMusic?'背景音乐':'动作音效')
+    flash(message)
+    audio.read(message+'。')
+  }
+  function soundControl(words) {
+    const match=words.match(/^(开启|打开|关闭)((?:背景)?音乐|(?:动作)?音效)$/)
+    if (!match) return false
+    setSound(match[2].endsWith('音乐'),match[1]!=='关闭')
+    return true
+  }
   const audio = speech({
-    onState(phase, text) { voice = phase; heard = text; render() },
+    onSpeaking:sound.speaking,
+    onState(phase, text) { voice = phase; heard = text; syncSound(); render() },
     onError: flash, onTranscript: submit,
   })
 
@@ -62,7 +96,8 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
     timer = setTimeout(() => { notice = ''; render() }, 2300)
   }
   function labels() {
-    if (panel === 'menu') return ['继续冒险','多人世界','语音输入','冒险手记','自动朗读     ' + (reader ? '开' : '关'), '朗读当前剧情',user ? '微信账号' : '微信绑定','操作帮助','重新启程']
+    if (panel === 'menu') return ['继续冒险','多人世界','语音输入','冒险手记','自动朗读     ' + (reader ? '开' : '关'), '朗读当前剧情',user ? '微信账号' : '微信绑定','操作帮助','重新启程',
+      (music?'关闭':'开启')+'背景音乐',(effects?'关闭':'开启')+'动作音效']
     if (panel === 'join') return [user ? '进入多人世界' : '前往微信绑定','返回单人冒险']
     if (panel === 'confirm') return ['保留当前进度','确认重新启程']
     if (panel === 'account') return user ? ['继续冒险'] : busy(account) ? ['取消并返回'] : ['扫描小程序绑定码','重新检查绑定','返回菜单']
@@ -102,6 +137,9 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
   function leave() {
     world?.close()
     world = null
+    chatting=false
+    follow(s.scene)
+    syncSound()
     audio.silence()
     open('play')
   }
@@ -109,6 +147,7 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
     clear()
     panel = 'world'
     world = createWorld({portal,render,flash,leave,talk:()=>beginTalk(true),
+      foley,follow,soundControl,onChat(enabled){chatting=enabled;syncSound()},
       silence:()=>{audio.cancel(); audio.silence()},read:text=>audio.read(text)})
     render()
     if (!bind.enter(world,user.id)) {
@@ -135,6 +174,7 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
       if (panel !== 'account') panel = 'play'
     }
     user = next
+    follow(s.scene)
     pos = 0
     if (user) open('play')
     else render()
@@ -159,6 +199,7 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
   }
   function hide() {
     active = false
+    score.close()
     if (world) leave()
     clear()
     bind?.dispose()
@@ -171,7 +212,10 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
     const a = view(s).actions[i]
     if (!a) return
     audio.silence()
+    const before=s
     s = input({...s,pick:i}, 'ok')
+    follow(s.scene)
+    foley.story(before,a,s)
     open('play')
     if (spoken) flash('已执行  ' + a.command)
     save()
@@ -180,6 +224,7 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
   function submit(text) {
     if (active && world) return world.submit(text)
     if (!active || panel !== 'play' || checking) return
+    if (soundControl(text.trim().replace(/[。！？!?]$/,'').replace(/\s/g,''))) return
     const choice = resolve(text, view(s).actions)
     if (choice === 'help' || choice === 'journal') return open(choice)
     if (typeof choice === 'number') commit(choice, true)
@@ -253,10 +298,12 @@ export function createGame({paint, storage = globalThis.localStorage, speech = c
         case 6: return open('account')
         case 7: return open('help')
         case 8: return open('confirm')
+        case 9: return setSound(true,!music)
+        case 10: return setSound(false,!effects)
       }
     }
     if (panel === 'confirm') {
-      if (pos === 1) { s = initial(s.endings); save() }
+      if (pos === 1) { s = initial(s.endings); follow(s.scene); save() }
       open('play')
       return narrator()
     }

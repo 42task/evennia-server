@@ -22,7 +22,8 @@ const stationary = ['读 木牌','看 古井','看 武器桶','看 掌柜','看 
 
 // Presence and the action menu only change on a server room packet. Messages
 // (including other people's speech) are display-only, even if they look like UI.
-export function createWorld({portal=createPortal,render,flash,leave,talk,silence,read}) {
+export function createWorld({portal=createPortal,render,flash,leave,talk,silence,read,
+  foley,follow,onChat,soundControl}) {
   let room, mode='joining', pick=0, message='', draft='', pages=[], title='', failure=''
   let closed=false, busy=false, revision=0, speaking=-1, updated=false
   const history=[]
@@ -48,6 +49,8 @@ export function createWorld({portal=createPortal,render,flash,leave,talk,silence
     const prior = room
     room = r
     chat.setRoom(r.players===null?null:r.voiceRoom)
+    if (prior?.place!==r.place) follow?.(r.place)
+    foley?.room(prior,r)
     if (!prior || changed(prior,r)) {
       revision++
       if (mode==='joining' || mode==='room' || mode==='confirm') show('room')
@@ -65,9 +68,14 @@ export function createWorld({portal=createPortal,render,flash,leave,talk,silence
     chat.close()
     silence()
     failure=text; room=null; message=draft=''; pages=[]; history.length=0
+    follow?.(null)
     show('error')
   },onNotice:flash})
-  const chat=createChat({ticket:key=>link.ticket(key),notify:()=>{if(!closed)render()}})
+  const chat=createChat({ticket:key=>link.ticket(key),notify(){
+    if (closed) return
+    onChat?.(chat.state().enabled)
+    render()
+  }})
   function list() {
     if (mode==='chat') return chat.state().enabled ? ['返回房间，继续收听','退出语音房'] : ['加入语音房','返回房间']
     if (mode==='room') return Array.from(new Set([...room.actions,'同房旅人','房间发言','查看消息','看','背包','状态','在线','多人菜单']))
@@ -111,9 +119,11 @@ export function createWorld({portal=createPortal,render,flash,leave,talk,silence
     const travel=room.actions.includes(text) && !stationary.includes(text) && chat.state().enabled
     if (travel) chat.setRoom(null)
     show('room')
+    const origin=room.place
     link.send(text).then(ok=>{
       if(closed)return
       busy=false
+      if (ok && origin===room?.place) foley?.command(text)
       if (!ok && travel) chat.close()
       render()
     })
@@ -160,6 +170,7 @@ export function createWorld({portal=createPortal,render,flash,leave,talk,silence
     if (mode==='say') return announce(text)
     if (mode!=='room') return
     const words = text.trim().replace(/[。！？]$/,'')
+    if (soundControl?.(words.replace(/[!?]$/,'').replace(/\s/g,''))) return
     if (/^(?:我想)?(?:对大家说|说话|说)[，,：: ]*.+/.test(words)) return announce(words.replace(/^(?:我想)?(?:对大家说|说话|说)[，,：: ]*/,''))
     if (/^(这里有谁|附近有谁|同房玩家|同房旅人|看看周围的人)$/.test(words)) return act('同房旅人')
     if (/^(消息|查看消息|查看记录)$/.test(words)) return act('查看消息')
@@ -172,6 +183,7 @@ export function createWorld({portal=createPortal,render,flash,leave,talk,silence
     flash('请说一个行动，或说“这里有谁”')
   }
   return {model,move,press,submit,connect:link.connect,
+    place:()=>room?.place,
     back() { chat.mute(); if (mode==='joining'||mode==='error') leave(); else show(mode==='room'?'social':'room') },
     canTalk:()=>mode==='room'||mode==='say'||(mode==='chat'&&chat.state().phase==='ready'),
     pushRadio(){ if(mode!=='chat')return false; chat.talk(); return true },

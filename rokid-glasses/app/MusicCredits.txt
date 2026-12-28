@@ -1,0 +1,21 @@
+风暴海岸 · Rokid AIUI
+
+Medieval Tavern Music (loops and stems) — D&D & RPG Fantasy Background
+Music by Shadanakar Music
+https://shadanakar.itch.io/fantasy-tavern-music
+Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+01 Tavern Dance, 02 The Old Innkeeper, 03 Tales by the Fire,
+04 The Whispers at the Far Table, 05 The Shadowy Corner,
+06 The Late Guest at the Counter, 07 The Tavern's Last Dance,
+08 The Shards and the Silence, 09 The Song of the Fading Hearth,
+10 Sleep Under the Vaults, 11 The Dawn Watch.
+
+Source recordings supplied with gdgeek/Stormcoast (74c5924), TavernScore.
+Stormcoast edits include level matching, short fades and trimming silence.
+AIUI edits include short loop excerpts of A and B, crossfades within loops,
+ending excerpts of 07A, 09B and 11A, mono downmix, level matching and
+Ogg/Opus conversion.
+This credit and license cover the music only. The sound effects, software
+and other game assets are separate.

@@ -6,6 +6,33 @@
 
 约在「风暴海崖」会合。在「临河客栈」的玩家先「出店」再「返回海崖」。眼镜双击选择「同房旅人」，手机发送 `说 你好`，眼镜选择「房间发言」→「大家好！」→「确认发言」即可回话。以下实机联调记录使用隔离测试服。
 
+## 1.1.1 场景配乐与动作音效
+
+[试听 54 秒游戏片段](verification/storm-coast-mix.mp3)从风暴海崖出发，经过客栈、吊桥、古堡和墓室，最后与幽灵战斗。试听按单人游戏触发时间混合，关闭了自动朗读，另做淡入淡出和整体音量调整。录制时未连接眼镜，真机混音和循环衔接仍待试听。
+
+单人和多人冒险时可说「关闭背景音乐」「开启背景音乐」「关闭动作音效」「开启动作音效」。单人菜单的最后两项也能分别开关，本机记住设置。朗读时音乐和动作声自动减小，收音、识别等待和同房语音期间暂停配乐并停止动作声。
+
+配乐沿用 [Stormcoast 的场景表](https://github.com/gdgeek/Stormcoast/blob/74c59241e2ebab3267226ee7d47520f32c66d739/StormCoast/Assets/Scripts/TavernScore.cs)。同一主题内移动时续播，离开再回来交替使用 A、B 两版。短于 550 毫秒的过路场景跳过换曲。单人按剧情选曲，多人以服务器房间名为准。
+
+| 场景 | 曲目 |
+| --- | --- |
+| 风暴海崖、木牌 | 11 The Dawn Watch |
+| 树顶、客栈外 | 03 Tales by the Fire |
+| 临河客栈 | 01 Tavern Dance |
+| 单人打听古堡、取铁剑、喝茶 | 02 The Old Innkeeper |
+| 吊桥、桥中央、东岸 | 07 The Tavern’s Last Dance |
+| 石台、地下通道、地牢 | 05 The Shadowy Corner |
+| 门楼、城墙、城堡一角 | 06 The Late Guest at the Counter |
+| 庭院、神殿、方尖碑 | 04 The Whispers at the Far Table |
+| 墓前厅、古墓 | 10 Sleep Under the Vaults |
+| 古墓守卫、潮水漫过 | 09 The Song of the Fading Hearth |
+| 对战、受伤、格挡 | 08 The Shards and the Silence |
+| 破雾剑士、携宝归航、守夜人的黎明 | 分别播放 End07A、End09B、End11A，单次 21 秒 |
+
+[Shadanakar Music 的 Medieval Tavern Music](https://shadanakar.itch.io/fantasy-tavern-music) 采用 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，[署名与修改说明](app/MusicCredits.txt)随包提供。22 段循环截取原曲约 14 至 26 秒，在相似乐句间做 320 毫秒交叉淡化。3 首结局曲保留各自的收尾。配乐统一到约 −19 LUFS。另从 BoardSounds 选取 43 个可触发的动作音效，包括五座墓门各自的提示声。音乐许可仅涵盖配乐。
+
+音频均在包内，使用单声道 Ogg/Opus，音乐目标 28 kb/s，音效目标 24 kb/s。正常构建直接使用 `app/assets/sound`。需要从原始录音重新转换时，准备带 libopus 的 FFmpeg，运行 `node tools/prepare-sound.mjs /path/to/Stormcoast`，可用 `FFMPEG` 指定程序路径。脚本会核对解码后时长与峰值。再运行 `npm test` 和 `npm run build`，后者检查包内音频、署名、语音交互和 2 MiB 上限。
+
 ## 在眼镜里玩
 
 - 滑动选行动，轻点确认，双击打开菜单。从第一项向上滑到「打开菜单」也可以进入。菜单内双击交还系统返回操作。

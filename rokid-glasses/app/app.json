@@ -1,7 +1,7 @@
 {
   "agentName": "风暴海岸",
   "agentDesc": "独自寻找古堡神剑，或进入风暴海崖多人世界与同房旅人交谈。滑动选择，轻点行动，长按说话，双击打开手记和设置。语音可能联网。",
-  "nativeVersion": "1.1.0",
+  "nativeVersion": "1.1.1",
   "inkVersion": ">=0.21.0",
   "permissions": ["CAMERA", "INTERNET", "RECORD_AUDIO"],
   "pages": ["pages/index/index"],

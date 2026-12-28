@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createSpeech } from '../app/voice.js';
 
-function fixture(t) {
+function fixture(t, {onSpeaking}={}) {
   const states = [], sent = [], errors = [], sessions = [], players = [], tasks = [];
   const speech = createSpeech({
+    onSpeaking,
     onState: (...state) => states.push(state),
     onTranscript: words => sent.push(words),
     onError: error => errors.push(error),
@@ -186,6 +187,22 @@ test('newest reading wins and completed audio is released only at playback end',
   players[0].error();
   assert.deepEqual(errors, []);
 });
+
+test('music ducking ends on failure, interruption or actual playback end',async t=>{
+  const levels=[]
+  const {speech,players}=fixture(t,{onSpeaking:value=>levels.push(value)})
+  await speech.read('海岸')
+  assert.deepEqual(levels,[true])
+  players[0].error()
+  await speech.read('客栈')
+  speech.start()
+  speech.cancel()
+  await speech.read('老树')
+  players[1].ended()
+  assert.deepEqual(levels,[true,false,true,false,true])
+  players[2].ended()
+  assert.deepEqual(levels,[true,false,true,false,true,false])
+})
 
 test('unavailable TTS and playback failure leave text commands usable', async t => {
   const { speech, players, errors } = fixture(t);
