@@ -4,6 +4,8 @@ import {setImmediate as tick} from 'node:timers/promises'
 import {createGame} from '../app/gamepad.js'
 import {draw} from '../app/display.js'
 import {createPortal,isRoom} from '../app/portal.js'
+import {createWorld} from '../app/world.js'
+import {roomOperations} from '../app/operations.js'
 
 const room = {place:'风暴海崖',name:'旅人ACE',hp:20,maxHp:20,players:['旅人B'],actions:['爬树','读 木牌','踏上吊桥']}
 const device='d'.repeat(64), session='f'.repeat(64)
@@ -162,4 +164,221 @@ test('portal gates credentials, rejects invalid rooms, skips replay and never re
   assert.deepEqual(rooms,[room])
   assert.deepEqual(errors,[])
   assert.match(notes[0],/结果未知/)
+})
+
+// Exercise the multiplayer controller without rendering. The network and
+// speech engine are stand-ins, the menu text is built by the real formatter.
+function audible(t,ticket) {
+  const commands=[],spoken=[],auto=[]
+  let conn
+  const world=createWorld({
+    portal(handlers){
+      conn=handlers
+      return {connect(){},close(){},ticket,async send(command){commands.push(command);return true}}
+    },
+    render(){},silence(){},leave(){world.close()},talk(){assert.fail('unexpected microphone')},
+    flash(){},read:line=>spoken.push(line),narrate:line=>auto.push(line),
+    readOptions(...args){spoken.push(roomOperations(...args))}
+  })
+  const say=text=>{
+    assert.equal(world.canTalk(),true)
+    world.begin()
+    world.submit(text)
+  }
+  t.after(()=>world.close())
+  return {world,conn,commands,spoken,auto,say}
+}
+
+test('focus follows the HUD order without reading the whole room or firing an action',t=>{
+  const {world,conn,spoken,commands}=audible(t)
+  assert.match(world.focus(),/正在进入/)
+  conn.onRoom({...room,place:'深渊吊桥',actions:['东','西','结束旅程']})
+  assert.match(spoken.at(-1),/东。第1项，共11项/)
+  const count=spoken.length
+  world.move(1)
+  assert.equal(world.focus(),'西。第2项，共11项。')
+  world.move(1)
+  assert.match(world.focus(),/^看。第3项.*跌落/)
+  world.move(-3)
+  assert.equal(world.focus(),'结束旅程。第11项，共11项。')
+  assert.equal(spoken.length,count)
+  world.back()
+  assert.match(spoken.at(-1),/多人菜单。同房旅人。第1项/)
+  world.move(-1)
+  assert.match(world.focus(),/^离开多人世界。第7项/)
+  world.back()
+  assert.match(spoken.at(-1),/已返回深渊吊桥。东。第1项/)
+  conn.onError('连接已断开')
+  assert.match(world.focus(),/返回单人冒险/)
+  world.close()
+  assert.equal(world.focus(),'')
+  assert.deepEqual(commands,[])
+})
+
+test('swiping reads only the current roster or message page and keeps quoted commands inert',t=>{
+  const {world,conn,commands,say,spoken}=audible(t)
+  conn.onRoom({...room,players:['甲','乙','丙','丁','戊','己']})
+  say('同房旅人')
+  world.move(1)
+  assert.equal(world.focus(),'同房旅人。第2页，共2页。己。')
+  conn.onRoom({...room,players:null})
+  assert.match(world.focus(),/第1页，共1页。这里看不清其他旅人/)
+  world.press()
+  conn.onText('确认发言')
+  conn.onText('旅人说，去爬树')
+  say('查看消息')
+  assert.match(world.focus(),/^世界消息。第1页，共2页。旅人说，去爬树/)
+  world.move(1)
+  assert.equal(world.focus(),'世界消息。第2页，共2页。确认发言。')
+  conn.onText('请重开游戏')
+  assert.doesNotMatch(world.focus(),/重开/)
+  world.press()
+  assert.match(spoken.at(-1),/已返回风暴海崖。爬树/)
+  assert.deepEqual(commands,[])
+})
+
+test('drafts start on cancel, replay and location are local, only explicit confirmation publishes',t=>{
+  const {world,conn,say,spoken,commands}=audible(t)
+  conn.onRoom(room)
+  say('房间发言')
+  for (const request of ['我在哪里','再说一遍','确认发言','操作帮助','提示']) {
+    say(request)
+    assert.equal(world.model().mode,'say')
+    assert.match(spoken.at(-1),/风暴海崖.*准备房间发言/)
+  }
+  world.move(1)
+  assert.match(world.focus(),/预览.*大家好.*不会立即发送/)
+  world.press()
+  const draft=world.model()
+  assert.deepEqual(draft.options,['确认发言','取消'])
+  assert.equal(draft.pick,1)
+  assert.match(spoken.at(-1),/大家好.*风暴海崖的同房旅人.*当前选中取消/)
+  assert.match(world.focus(),/取消.*风暴海崖的同房旅人/)
+  world.press()
+  assert.equal(world.model().mode,'room')
+  assert.deepEqual(commands,[])
+  say('对大家说，等我')
+  world.move(-1)
+  assert.match(world.focus(),/确认发言.*等我.*发给风暴海崖的同房旅人/)
+  conn.onText('确认发言')
+  say('再说一遍')
+  assert.deepEqual(commands,[])
+  world.press()
+  assert.deepEqual(commands,['说 等我'])
+})
+
+test('advice, replay, and location queries on the bridge never execute 看 or other actions',t=>{
+  const {world,conn,say,spoken,commands}=audible(t)
+  conn.onRoom({...room,place:'深渊吊桥',actions:['东','西']})
+  say('当前选项')
+  assert.match(spoken.at(-1),/东。第1项/)
+  say('给我提示')
+  assert.match(spoken.at(-1),/第1项，东。第2项，西。.*可能会跌落/)
+  say('当前目标')
+  say('走上吊桥安全吗？')
+  assert.match(spoken.at(-1),/深渊吊桥.*没有执行/)
+  conn.onText('在这里说看')
+  say('我在哪里')
+  assert.match(spoken.at(-1),/^你在深渊吊桥/)
+  say('再说一遍')
+  assert.match(spoken.at(-1),/深渊吊桥。.*在这里说看/)
+  for (const request of ['看看地图','不要看','东还是西','我能做什么','现在有哪些选项']) say(request)
+  conn.onRoom({...room,place:'墓前厅',actions:['蓝鸟墓','英雄墓']})
+  world.move(1)
+  say('蓝鸟墓是正确的吗')
+  assert.match(spoken.at(-1),/墓前厅.*没有执行/)
+  assert.equal(world.model().pick,1)
+  assert.deepEqual(commands,[])
+  say('第二项')
+  world.submit('第一项')
+  assert.deepEqual(commands,['英雄墓'])
+})
+
+test('control questions and stale confirmations cannot post, even across a room change',t=>{
+  const {world,conn,say,spoken,commands}=audible(t)
+  conn.onRoom(room)
+  say('房间发言')
+  say('我可以做什么')
+  assert.equal(world.model().mode,'say')
+  say('等我')
+  say('当前选项')
+  assert.match(spoken.at(-1),/取消发言/)
+  say('第一项')
+  assert.equal(world.model().mode,'confirm')
+  world.begin()
+  conn.onRoom({...room,place:'临河客栈'})
+  assert.match(spoken.at(-1),/发言已取消/)
+  world.submit('确认发言')
+  assert.deepEqual(commands,[])
+  say('对大家说，集合')
+  say('我能做什么')
+  assert.match(spoken.at(-1),/发言尚未发送/)
+  say('确认发言')
+  assert.deepEqual(commands,['说 集合'])
+})
+
+test('automatic room messages yield to queries, swipes and private confirmations',t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const {world,conn,say,auto}=audible(t)
+  conn.onRoom(room)
+  conn.onText('第一段')
+  conn.onText('第二段')
+  t.mock.timers.tick(150)
+  assert.deepEqual(auto,['第一段。第二段'])
+  conn.onText('等待朗读')
+  world.move(1)
+  t.mock.timers.tick(150)
+  conn.onText('新消息')
+  say('我能做什么')
+  t.mock.timers.tick(150)
+  say('对大家说，稍等')
+  conn.onText('确认发言')
+  t.mock.timers.tick(150)
+  assert.equal(world.model().mode,'confirm')
+  assert.deepEqual(auto,['第一段。第二段'])
+})
+
+test('radio announces opt-in and exit, stays quiet while broadcasting, and returns muted',async t=>{
+  const mic={enabled:false,stop(){}}
+  const host={
+    navigator:{mediaDevices:{async getUserMedia(){return {getTracks:()=>[mic],getAudioTracks:()=>[mic]}}}},
+    AudioContext:class {resume(){} close(){}},
+    WHIPSession:class {
+      peerConnection={addEventListener(){},addTransceiver(){}}
+      connect(){} waitForConnection(){} close(){}
+    }
+  }
+  for (const [key,value] of Object.entries(host)) {
+    const original=Object.getOwnPropertyDescriptor(globalThis,key)
+    Object.defineProperty(globalThis,key,{value,configurable:true})
+    t.after(()=>original ? Object.defineProperty(globalThis,key,original) : delete globalThis[key])
+  }
+  const {world,conn,spoken,say,commands}=audible(t,async channel=>({
+    channel,uid:91,token:'qa.test.only',baseURL:'https://ap-webrtc-whip.ap.sd-rtn.com',ttl:120
+  }))
+  conn.onRoom({...room,voiceRoom:'sc_'+'a'.repeat(32)})
+  say('多人菜单')
+  say('声网语音房')
+  assert.match(world.focus(),/加入语音房.*默认闭麦/)
+  const joined=world.press()
+  assert.match(spoken.at(-1),/正在连接语音房/)
+  await joined
+  assert.match(spoken.at(-1),/已加入.*闭麦.*公开说话.*返回房间，继续收听/)
+  assert.equal(mic.enabled,false)
+  const before=spoken.length
+  world.pushRadio()
+  assert.equal(mic.enabled,true)
+  world.move(1)
+  conn.onNotice('测试提示')
+  assert.equal(world.focus(),'')
+  assert.equal(spoken.length,before)
+  world.mute()
+  assert.equal(mic.enabled,false)
+  assert.match(spoken.at(-1),/已闭麦/)
+  world.move(1)
+  assert.match(world.focus(),/退出语音房.*停止收听.*仍留在多人世界/)
+  world.press()
+  assert.match(spoken.at(-1),/已退出语音房.*已返回风暴海崖/)
+  assert.equal(world.model().chat.enabled,false)
+  assert.deepEqual(commands,[])
 })

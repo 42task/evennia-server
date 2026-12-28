@@ -223,6 +223,8 @@ test('wake checks once, permits immediate guest play and supports cancellation a
   assert.equal(f.last().account.phase, 'scanning')
   f.current().report({ phase: 'pending', code: '005814' })
   assert.equal(f.last().account.code, '005814')
+  assert.match(f.readings.at(-1), /核对绑定码/)
+  assert.doesNotMatch(f.readings.join(''), /005814/)
   f.tap()
   assert.equal(f.current().cancellations, 2)
   assert.equal(f.last().panel, 'play')
@@ -270,8 +272,22 @@ test('changing verified identity and losing verification keep all three saves is
   assert.equal(f.saved().scene, 'sign')
 })
 
-test('one-shot reading leaves preferences untouched and automatic reading follows story and wake', t => {
+test('a new player hears the goal, controls and numbered actions without changing stored settings', t => {
   const f = cockpit(t)
+  f.wake()
+  assert.match(f.readings[0], /^风暴海崖.*目标.*滑动.*第1项，踏上吊桥.*第3项，爬上老树/)
+  assert.equal(f.store.has('coast.reader.1'), false)
+  f.speak('关闭自动朗读')
+  f.hide()
+  const count = f.readings.length
+  f.wake()
+  assert.equal(f.readings.length, count)
+  f.speak('我能做什么')
+  assert.match(f.readings.at(-1), /第3项，爬树/)
+})
+
+test('one-shot reading leaves preferences untouched and automatic reading follows story and wake', t => {
+  const f = cockpit(t, {store:new Map([['coast.reader.1','0']])})
   f.wake()
   assert.equal(f.readings.length, 0)
   f.menu('朗读当前剧情')

@@ -13,6 +13,9 @@ import { draw } from '../../display.js'
 
 export default {
   onLoad() {
+    this.ready = false
+    this.visible = false
+    this.c = null
     this.game = createGame({paint: frame => {
       if (!this.c) return
       draw(this.c, frame)
@@ -21,11 +24,16 @@ export default {
     this.keys = createKeys(this.game)
   },
   onReady() { this.ready = true; if (this.visible) this.openScreen() },
-  onShow() { this.visible = true; if (this.ready) this.openScreen() },
+  // A voice-only host can send keys without ever mounting a canvas.
+  onShow() { this.visible = true; this.openScreen() },
   openScreen() {
-    this.c = wx.createCanvasContext('screen')
+    if (this.ready && !this.c && globalThis.navigator?.renderingEnabled!==false) {
+      try {
+        if (typeof wx!=='undefined') this.c = wx.createCanvasContext('screen')
+      } catch { this.c = null }
+    }
     this.game.show()
-    console.log('[storm-coast] ready')
+    console.log(this.c ? '[storm-coast] 1.3.6 HUD ready' : '[storm-coast] 1.3.6 voice ready')
   },
   onHide() {
     this.visible = false
@@ -39,8 +47,8 @@ export default {
     this.keys.reset()
     this.game.dispose()
   },
-  onKeyDown(e) { if (this.c) this.keys.key(e,false) },
-  onKeyUp(e) { if (this.c) this.keys.key(e,true) }
+  onKeyDown(e) { if (this.visible) this.keys.key(e,false) },
+  onKeyUp(e) { if (this.visible) this.keys.key(e,true) }
 }
 </script>
 <page>

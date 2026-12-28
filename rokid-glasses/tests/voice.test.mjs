@@ -4,11 +4,12 @@ import { createSpeech } from '../app/voice.js';
 
 function fixture(t, {onSpeaking}={}) {
   const states = [], sent = [], errors = [], sessions = [], players = [], tasks = [];
+  const errorKinds = [];
   const speech = createSpeech({
     onSpeaking,
     onState: (...state) => states.push(state),
     onTranscript: words => sent.push(words),
-    onError: error => errors.push(error),
+    onError(error, kind) { errors.push(error); errorKinds.push(kind); },
   });
   const runtime = {
     SpeechRecognition: class {
@@ -60,7 +61,7 @@ function fixture(t, {onSpeaking}={}) {
     });
   }
   t.after(() => speech.dispose());
-  return { speech, states, sent, errors, sessions, players, tasks };
+  return { speech, states, sent, errors, errorKinds, sessions, players, tasks };
 }
 
 test('hold, revise hypotheses, release, commit a single cumulative final at end', t => {
@@ -204,13 +205,61 @@ test('music ducking ends on failure, interruption or actual playback end',async 
   assert.deepEqual(levels,[true,false,true,false,true,false])
 })
 
+test('queued options start on playback end, retain order and keep music quiet throughout', async t => {
+  const levels = [];
+  const { speech, tasks, players } = fixture(t, { onSpeaking: value => levels.push(value) });
+  const first = speech.enqueue('当地操作');
+  speech.enqueue('通用操作');
+  speech.enqueue('本机操作');
+  await first;
+  assert.equal(tasks.length, 1);
+  players[0].ended();
+  await Promise.resolve();
+  players[0].ended();
+  assert.equal(tasks.length, 2);
+  players[1].ended();
+  await Promise.resolve();
+  assert.deepEqual(tasks.map(task => task.text), ['当地操作', '通用操作', '本机操作']);
+  assert.deepEqual(levels, [true]);
+  players[2].ended();
+  assert.deepEqual(levels, [true, false]);
+  assert.ok(players.every(player => player.destroyed));
+});
+
+test('focus changes, microphone capture, silence and disposal discard buffered options', async t => {
+  const { speech, tasks, players, errors } = fixture(t);
+  await speech.read('当前菜单');
+  speech.enqueue('失效选项');
+  await speech.read('第二项');
+  players[0].ended();
+  speech.enqueue('第三项');
+  speech.start();
+  speech.enqueue('收音中');
+  speech.cancel();
+  players[1].ended();
+  await speech.enqueue('手记');
+  speech.enqueue('第二页');
+  speech.silence();
+  players[2].ended();
+  await speech.enqueue('房间');
+  speech.enqueue('同房旅人');
+  speech.dispose();
+  players[3].ended();
+  speech.enqueue('已退出');
+  assert.deepEqual(tasks.map(task => task.text), ['当前菜单', '第二项', '手记', '房间']);
+  assert.deepEqual(errors, []);
+});
+
 test('unavailable TTS and playback failure leave text commands usable', async t => {
-  const { speech, players, errors } = fixture(t);
+  const { speech, players, errors, errorKinds } = fixture(t);
   await speech.read('风暴逼近');
+  speech.enqueue('旧选项');
   players[0].error();
+  players[0].ended();
   assert.equal(players[0].destroyed, true);
   delete globalThis.SpeechAudioPlayer;
   await speech.read('显示文字');
   assert.equal(errors.length, 2);
+  assert.deepEqual(errorKinds, ['tts', 'tts']);
   assert.equal(speech.start(), true);
 });

@@ -100,33 +100,48 @@ export function createSpeech({ onState, onTranscript, onError, onSpeaking }) {
   }
 
   function silence() {
-    const active = reading;
-    if (!active) return;
+    if (!reading) return;
+    releasePlayer(reading);
+    release(() => onSpeaking?.(false));
+  }
+
+  function releasePlayer(active) {
     reading = null;
     if (active.timer != null) clearTimeout(active.timer);
     release(() => active.player?.stop());
     release(() => active.player?.destroy());
     release(() => active.controller?.abort());
     if (active.task?.state === 'running') release(() => active.task.abort());
-    release(() => onSpeaking?.(false));
+  }
+
+  function enqueue(text) {
+    if (!reading) return read(text);
+    if (text?.trim()) reading.queue.push(text);
   }
 
   async function read(text) {
     if (disposed || turn || !text?.trim()) return;
     silence();
+    return play(text);
+  }
+
+  // Only natural playback completion hands the remaining list to a new player.
+  // A swipe, microphone request or failure discards the entire old list.
+  async function play(text, queue) {
     // The shared speak() queue cannot be interrupted on AIUI.
     if (typeof speechSynthesis === 'undefined' || !speechSynthesis?.synthesize
         || typeof SpeechSynthesisUtterance !== 'function' || typeof SpeechAudioPlayer !== 'function') {
-      onError('当前系统不支持朗读');
+      if (queue) release(() => onSpeaking?.(false));
+      onError('当前系统不支持朗读', 'tts');
       return;
     }
-    const active = {};
+    const active = { queue: queue || [] };
     reading = active;
-    release(() => onSpeaking?.(true));
+    if (!queue) release(() => onSpeaking?.(true));
     const fail = () => {
       if (reading !== active) return;
       silence();
-      onError('朗读失败，请查看文字');
+      onError('朗读失败，请重试', 'tts');
     };
     try {
       const options = { subtitles: 'none' };
@@ -147,7 +162,12 @@ export function createSpeech({ onState, onTranscript, onError, onSpeaking }) {
       const player = new SpeechAudioPlayer(task);
       active.player = player;
       // Generation can finish while audio is still buffered for playback.
-      player.audioPlayer.onEnded(() => { if (reading === active) silence(); });
+      player.audioPlayer.onEnded(() => {
+        if (reading !== active) return;
+        if (!active.queue.length) return silence();
+        releasePlayer(active);
+        void play(active.queue.shift(), active.queue);
+      });
       player.audioPlayer.onError(fail);
       player.play()?.catch?.(fail);
     } catch { fail(); }
@@ -159,5 +179,5 @@ export function createSpeech({ onState, onTranscript, onError, onSpeaking }) {
     silence();
   }
 
-  return { start, stop, cancel, read, silence, dispose };
+  return { start, stop, cancel, read, enqueue, silence, dispose };
 }
