@@ -57,6 +57,11 @@ def prepare():
                 or account.is_active or account.has_usable_password()):
             raise RuntimeError("Expected the original disabled Evennia owner at #1.")
     if initialized:
+        from mini.accounts import backfill_legacy_travelers
+
+        updated = backfill_legacy_travelers()
+        if updated:
+            print(f"已为 {updated} 个旧版旅人角色分配名字和形象。")
         # A replacement container needs fresh assets even when reusing the world.
         call_command("collectstatic", interactive=False, verbosity=0)
     else:

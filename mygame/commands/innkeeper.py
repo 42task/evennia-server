@@ -46,7 +46,7 @@ class CmdInnkeeper(Command):
 
         name = target.casefold()
         if name in ("掌柜", "老板", "innkeeper"):
-            npc = ensure_innkeeper()
+            npc = ensure_innkeeper(caller.location)
             if npc is None:
                 self.msg("还没找到临河客栈，请确认已加载教学世界。")
                 return

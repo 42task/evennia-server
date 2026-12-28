@@ -29,6 +29,73 @@ class Character(ObjectParent, DefaultCharacter):
         # Display the tutorial names in Chinese without renaming accounts or saves.
         return {"Traveler": "旅人", "Keeper": "守望者"}.get(self.key, self.key)
 
+    def get_display_desc(self, looker, **kwargs):
+        # Migrated players can have both a generated outfit and their own bio.
+        description = super().get_display_desc(looker, **kwargs)
+        if appearance := self.db.storm_appearance:
+            return f"{appearance}\n{description}"
+        return description
+
+    def at_look(self, target, **kwargs):
+        from world.lines import place
+
+        text = super().at_look(target, **kwargs)
+        if target == self.location and (where := place(target)):
+            text += f"\n|c{where.label}|n　输入「分线」查看详情。"
+        return text
+
+    def move_to(self, destination, quiet=False, emit_to_obj=None, use_destination=True,
+                to_none=False, move_hooks=True, move_type="move", **kwargs):
+        from world import lines, parties
+
+        source = lines.place(self.location)
+        if destination and use_destination and destination.destination:
+            destination = destination.destination
+        if destination:
+            destination = lines.destination(self, destination, move_type)
+        if source and source.region == "party":
+            target = lines.place(destination)
+            if not target or target.key != source.key:
+                lines.return_drops(source.key, self)
+        moved = super().move_to(
+            destination, quiet=quiet, emit_to_obj=emit_to_obj, use_destination=use_destination,
+            to_none=to_none, move_hooks=move_hooks, move_type=move_type, **kwargs,
+        )
+        if source and source.region == "party":
+            current = lines.place(self.location)
+            if not current or current.key != source.key:
+                lines.release_party(parties.party_id(self))
+        return moved
+
+    def at_pre_puppet(self, account, session=None, **kwargs):
+        from world.lines import destination
+
+        # Mini-program characters can be created on the cliff, while returning
+        # characters are normally stored off-map with a prelogout location.
+        saved = self.location or self.db.prelogout_location or self.home
+        if saved and (room := destination(self, saved, "login")) != saved:
+            if self.location:
+                self.location = room
+            else:
+                self.db.prelogout_location = room
+        super().at_pre_puppet(account, session=session, **kwargs)
+
+    def at_post_unpuppet(self, account=None, session=None, **kwargs):
+        from world import lines, parties
+
+        source = lines.place(self.location)
+        super().at_post_unpuppet(account, session=session, **kwargs)
+        if source and source.region == "party" and not self.location:
+            lines.return_drops(source.key, self)
+            lines.release_party(parties.party_id(self))
+
+    def at_object_delete(self):
+        from world import parties
+
+        if not super().at_object_delete():
+            return False
+        return parties.leave(self) if parties.party_id(self) else True
+
     def at_post_puppet(self, **kwargs):
         self.msg(f"\n你以|c{self.get_display_name(self)}|n的身份进入了世界。输入 |w帮助|n 查看指令。")
         if self.location:

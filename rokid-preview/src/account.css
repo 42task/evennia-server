@@ -1,0 +1,155 @@
+.account-sheet {
+  position: relative;
+  background: #10182b;
+  color: #eef2ff;
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: center;
+  --account-gutter: clamp(16px, 5.6vw, 22px);
+}
+
+.account-cover {
+  display: block;
+  width: 100%;
+  max-height: 16dvh;
+  object-fit: cover;
+  image-rendering: pixelated;
+}
+
+.account-sheet button, .account-player, .account-device,
+.account-player span, .account-device span, .account-codes span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.account-sheet button { justify-content: center; }
+.account-sheet button:focus-visible, .account-sheet input:focus {
+  outline: 2px solid #a1e8ea;
+  outline-offset: 2px;
+}
+.account-sheet button:disabled { opacity: .45; cursor: default; }
+.account-sheet button:enabled:active { opacity: .8; }
+
+.account-close, .account-edit {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 50%;
+}
+.account-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: #0a1023cf;
+}
+.account-edit {
+  margin-left: auto;
+  background: #243150;
+  color: #c6d4f1;
+}
+.account-close:hover, .account-edit:hover { background: #344464; }
+
+.account-player {
+  padding: 18px var(--account-gutter);
+  gap: 13px;
+  text-align: left;
+  background: #151f37;
+  border-bottom: 1px solid #2b3854;
+}
+.account-player img { border-radius: 10px; }
+.account-player strong {
+  display: block;
+  font-size: 18px;
+  overflow-wrap: anywhere;
+}
+.account-player span { font-size: 13px; color: #ffda97; }
+
+.account-body { padding: 22px var(--account-gutter) 2px; }
+.account-device { gap: 10px; }
+.account-device svg { color: #a1e8ea; }
+.account-device span, .account-device span svg {
+  margin-left: auto;
+  color: #74e6cf;
+  font-size: 13px;
+}
+
+.account-body h2, .account-label { margin: 0; font-size: 18px; font-weight: 600; }
+.account-body p {
+  color: #b8c5de;
+  margin: 10px 0 0;
+  font-size: 14px;
+  text-wrap: balance;
+}
+.account-qr {
+  display: block;
+  margin: 16px auto 0;
+  border-radius: 8px;
+}
+.account-body .account-expiry { font-size: 13px; font-variant-numeric: tabular-nums; }
+.account-codes { display: flex; gap: 10px; margin-top: 16px; }
+.account-codes > div {
+  flex: 1;
+  padding: 14px 0;
+  background: #1f2b48;
+  border-radius: 8px;
+}
+.account-codes > div:first-child { color: #8bff9f; background: #091715; }
+.account-codes span { justify-content: center; font-size: 13px; }
+.account-codes strong {
+  display: block;
+  margin-top: 8px;
+  font: 600 clamp(20px, 6vw, 24px) ui-monospace, monospace;
+  letter-spacing: .06em;
+}
+
+.account-body input {
+  display: block;
+  width: 100%;
+  margin-top: 15px;
+  padding: 10px 14px;
+  background: #0d1528;
+  border: 1px solid #425578;
+  border-radius: 8px;
+  color: #fff;
+  font: inherit;
+  font-size: 16px;
+}
+.account-body input[aria-invalid="true"] + p { color: #ffae91; }
+
+.account-body .account-primary {
+  width: 100%;
+  min-height: 46px;
+  padding: 8px;
+  margin-top: 22px;
+  background: #ffcb79;
+  color: #152038;
+  font-size: 16px;
+  font-weight: 700;
+  border-radius: 8px;
+  gap: 8px;
+}
+.account-body .account-danger { background: #ffae91; }
+.account-primary:enabled:hover { filter: brightness(1.08); }
+.account-body .account-secondary {
+  min-height: 44px;
+  margin: 4px auto;
+  padding: 0 14px;
+  font-size: 14px;
+  color: #bccae4;
+}
+.account-body .account-secondary:hover { color: #fff; }
+.account-sheet footer {
+  padding: 12px;
+  border-top: 1px solid #293653;
+  font-size: 12px;
+  color: #99aac9;
+}
+
+@media (max-height: 630px) {
+  .account-cover { height: 58px; }
+  .account-player { padding-block: 10px; }
+  .account-body { padding-top: 14px; }
+  .account-qr { width: 132px; height: 132px; margin-top: 10px; }
+  .account-body .account-primary { margin-top: 12px; }
+}

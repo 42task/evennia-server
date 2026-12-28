@@ -98,6 +98,8 @@ def glasses_room(viewer):
         "hp": _health(viewer.db.health), "maxHp": _health(viewer.db.health_max),
         "players": None, "voiceRoom": None, "actions": [],
     }
+    if avatar := viewer.db.storm_avatar:
+        result["avatar"] = avatar
     inventory = viewer.contents
     weapon = max((obj for obj in inventory if isinstance(obj, TutorialWeapon)),
                  key=lambda obj: bool(obj.db.magic), default=None)

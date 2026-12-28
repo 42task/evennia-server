@@ -75,6 +75,8 @@ class TestGlassesRooms(TransactionTestCase):
     def test_peers_change_without_look_and_stop_on_takeover(self):
         first, = self.packets(self.eye)
         self.assertEqual(first["name"], self.eye.puppet.key)
+        self.assertIn(first["avatar"], ("hood", "hat", "topknot", "bandana", "braids", "plume"))
+        self.assertEqual(first["avatar"], self.eye.puppet.db.storm_avatar)
         self.assertEqual(first["place"], "风暴海崖")
         self.assertEqual(first["players"], [])
         self.assertEqual((first["hp"], first["maxHp"]), (20, 20))
@@ -103,6 +105,7 @@ class TestGlassesRooms(TransactionTestCase):
         old_player = self.eye.puppet
         same = self.join("a", "wechat-mini")
         self.assertEqual(same.puppet, old_player)
+        self.assertEqual(same.puppet.db.storm_avatar, first["avatar"])
         self.assertFalse(self.eye.logged_in)
         self.assertFalse(self.clock.getDelayedCalls())
 

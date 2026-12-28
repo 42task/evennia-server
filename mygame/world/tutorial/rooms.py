@@ -364,7 +364,8 @@ class BridgeRoom(WeatherRoom):
             character.msg("吊桥的去向配置不全。你暂时停在西端，请联系管理员。")
             character.db.tutorial_bridge_position = 0
             return
-        character.db.tutorial_bridge_position = 4 if source_location == east[0] else 0
+        from_castle = source_location == east[0] or (source_location and source_location.db.storm_number == 29)
+        character.db.tutorial_bridge_position = 4 if from_castle else 0
         character.execute_cmd("look")
 
     def at_object_leave(self, character, target_location, move_type="move", **kwargs):
@@ -437,6 +438,13 @@ class DarkCmdSet(CmdSet):
     priority = 2
 
     def at_cmdset_creation(self):
+        # Darkness replaces exploration commands. Keep communication available
+        # when a defeated traveller is separated from the rest of their party.
+        from commands.parties import PARTY_COMMANDS
+        from commands.social import CmdChannel, CmdPage
+
+        for cmd in (*PARTY_COMMANDS, CmdChannel, CmdPage):
+            self.add(cmd())
         self.add(CmdTutorial())
         self.add(CmdTutorialGiveUp())
         self.add(CmdLookDark())

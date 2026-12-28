@@ -1,4 +1,4 @@
-"""Build the Chinese tutorial once, offline, before starting Evennia.
+"""Build the public tutorial once and reuse its definitions for private regions.
 
 Run `python -m world.provision` from mygame after migrations and creation of
 the new installation's #1 superuser. The map follows Evennia 6.1's tutorial
@@ -14,31 +14,73 @@ from world.story_zh import STORY
 
 MARKER = "tutorial_zh_provisioned"
 
+# Include exits by their source room. The bridge, dungeon and epilogue are public.
+_REGIONS = {
+    "coast": {9, *range(11, 21), 22},
+    "castle": {*range(29, 64), 65},
+}
 
-def _build(limbo):
+
+def build_region(region, instance_key):
+    """Create one isolated region. The caller assigns and reuses the returned objects."""
+    from django.db import transaction
+    from evennia import search_object
+    from evennia.objects.models import ObjectDB
+    from world.tutorial.rooms import BridgeRoom, OutroRoom
+
+    if region not in _REGIONS or not isinstance(instance_key, str) or not instance_key.strip():
+        raise ValueError("无效的分线或副本标识。")
+    with transaction.atomic():
+        if ObjectDB.objects.get_by_tag(instance_key, category="storm_region").exists():
+            raise ValueError("分线或副本已经存在。")
+        (bridge,) = search_object("tut#05", typeclass=BridgeRoom)
+        anchors = {21: bridge}
+        if region == "castle":
+            (anchors[64],) = search_object("tut#16", typeclass=OutroRoom)
+        return _build(bridge.home, region, instance_key, anchors)
+
+
+def _build(limbo, region=None, instance_key=None, anchors=None):
     """Numbers refer to LABELS and STORY. Links use actual objects, not database IDs."""
     from evennia import create_object
-    from typeclasses.ai_npc import ensure_innkeeper
+    from typeclasses.ai_npc import create_innkeeper, ensure_innkeeper
     from typeclasses.exits import Exit
     from typeclasses.objects import Object
     from world.tutorial import objects, rooms
     from world.tutorial.mob import Mob
 
-    items = {2: limbo}
-    original, key, *aliases = LABELS[2]
-    limbo.key = key
-    limbo.aliases.add([original, *aliases])
-    limbo.db.desc = STORY[2]["desc"]
+    items = {}
+    anchors = anchors or {}
+    if not region:
+        items[2] = limbo
+        original, key, *aliases = LABELS[2]
+        limbo.key = key
+        limbo.aliases.add([original, *aliases])
+        limbo.db.desc = STORY[2]["desc"]
+
+    def metadata(number, attributes=None):
+        attributes = attributes or {}
+        if region:
+            attributes.update(storm_key=instance_key, storm_number=number)
+        return dict(
+            attributes=list(attributes.items()),
+            tags=[(instance_key, "storm_region")] if region else [],
+        )
 
     def add(number, cls, aliases="", *, at=None, to=None, locks=None, **attributes):
+        if region and number not in _REGIONS[region]:
+            return
         original, key, *names = LABELS[number]
         if number in items:
             raise ValueError(f"重复的教学条目 {number}")
+        # Only public rooms may own routing aliases such as tut#02 and gatehouse.
+        names = [] if region and at is None else [original, *names, *filter(None, aliases.split(";"))]
+        destination = (anchors[to] if to in anchors else items[to]) if to else None
         items[number] = create_object(
-            cls, key=key, aliases=[original, *names, *filter(None, aliases.split(";"))],
+            cls, key=key, aliases=names,
             location=items[at] if at else None, home=items[at] if at else limbo,
-            destination=items[to] if to else None, locks=locks,
-            attributes=list({**STORY[number], **attributes}.items()),
+            destination=destination, locks=locks,
+            **metadata(number, {**STORY[number], **attributes}),
         )
 
     def link(number, source, target, aliases, locks=None):
@@ -119,6 +161,14 @@ def _build(limbo):
     add(64, rooms.OutroRoom, "end;tut#16", wracklist=["rack_barrel", "rack_sarcophagus"])
     link(65, 61, 64, "exit;end", gated("rack_sarcophagus"))
     link(66, 64, 2, "limbo;exit;back")
+    if region == "coast":
+        items[67] = create_innkeeper(items[17], **metadata(67))
+        return items
+    if region == "castle":
+        for number in range(51, 60, 2):
+            items[number].db.success_teleport_to = items[61].dbref
+        items[38].set_alive()
+        return items
     if items.keys() != LABELS.keys() or items.keys() != STORY.keys():
         raise ValueError("教学地图、名称与剧情条目不一致。")
     items[38].set_alive()

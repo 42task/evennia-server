@@ -11,7 +11,7 @@ from evennia.server import initial_setup
 from evennia.server.models import ServerConfig
 from evennia.utils.idmapper.models import flush_cache
 
-from mini.accounts import login_mini
+from mini.accounts import backfill_legacy_travelers, login_mini
 from mini.models import MiniPlayer
 from server.conf.serversession import ServerSession
 from world.provision import provision
@@ -22,6 +22,11 @@ class TestMiniAccounts(TransactionTestCase):
     subject = "a" * 64
 
     def setUp(self):
+        # Each test reuses the same room and character IDs. Discard even
+        # cached objects with nonpersistent attributes from previous logins.
+        ObjectDB.flush_instance_cache(force=True)
+        self.addCleanup(ObjectDB.flush_instance_cache, force=True)
+        self.enterContext(patch.dict("evennia.commands.cmdhandler._CMDSET_MERGE_CACHE", clear=True))
         self.addCleanup(flush_cache)
         self.enterContext(patch.object(initial_setup, "collectstatic"))
         self.enterContext(patch.object(evennia.TICKER_HANDLER, "add"))
@@ -48,6 +53,12 @@ class TestMiniAccounts(TransactionTestCase):
         login_mini(first, self.subject)
         self.assertTrue(first.logged_in)
         player = first.puppet
+        name, avatar, description = player.key, player.db.storm_avatar, player.db.desc
+        self.assertRegex(name, r"^[\u4e00-\u9fff]{3}$")
+        self.assertTrue(avatar)
+        self.assertTrue(description)
+        self.assertIn(name, str(self.output.call_args_list))
+        self.assertIn(description, str(self.output.call_args_list))
         self.assertEqual(player.location.key, "风暴海崖")
         self.assertEqual((player.db.health, player.db.health_max), (20, 20))
         self.assertFalse(first.account.has_usable_password())
@@ -55,6 +66,10 @@ class TestMiniAccounts(TransactionTestCase):
         self.assertNotIn(self.subject, str(self.output.call_args_list))
         self.assertNotIn("虚空大厅", str(self.output.call_args_list))
         self.assertIn("风暴海崖", str(self.output.call_args_list))
+        for command in ("状态", "看自己"):
+            self.output.reset_mock()
+            self.handler.data_in(first, text=[[command], {}])
+            self.assertIn(description, str(self.output.call_args_list))
         self.handler.data_in(first, text=[["爬树"], {}])
         self.handler.data_in(first, text=[["北"], {}])
         self.assertEqual(player.location.key, "临河客栈外")
@@ -62,14 +77,123 @@ class TestMiniAccounts(TransactionTestCase):
         self.handler.disconnect(first)
         flush_cache()
         second = self.session()
+        self.output.reset_mock()
         login_mini(second, self.subject)
         self.assertEqual(second.account.pk, first.account.pk)
         self.assertEqual(second.puppet.pk, player.pk)
+        self.assertEqual(second.puppet.key, name)
+        self.assertEqual(second.puppet.db.storm_avatar, avatar)
+        self.assertEqual(second.puppet.db.desc, description)
+        self.assertNotIn("你的形象", str(self.output.call_args_list))
         self.assertEqual(second.puppet.location.key, "临河客栈外")
         self.assertEqual(second.puppet.db.health, 13)
         self.assertTrue(second.puppet.tags.has("tutorial_climbed_tree", category="tutorial_world"))
         self.assertEqual(MiniPlayer.objects.count(), 1)
         self.assertEqual(AccountDB.objects.count(), 2)
+
+    def test_name_collision_retries_without_changing_the_other_character(self):
+        first, other = self.session(), self.session()
+        with patch("mini.accounts.random_name", side_effect=["沈听潮", "沈听潮", "顾晚舟"]):
+            login_mini(first, self.subject)
+            login_mini(other, "b" * 64)
+        self.assertEqual(first.puppet.key, "沈听潮")
+        self.assertEqual(other.puppet.key, "顾晚舟")
+        self.output.reset_mock()
+        self.handler.data_in(first, text=[["看 顾晚舟"], {}])
+        self.assertIn(other.puppet.db.desc, str(self.output.call_args_list))
+
+    def test_login_upgrades_legacy_name_once_and_keeps_custom_description(self):
+        first = self.session()
+        login_mini(first, self.subject)
+        first.puppet.key = "旅人ABC123"
+        first.puppet.attributes.remove("storm_avatar")
+        first.puppet.db.desc = "衣襟上绣着一艘小船。"
+        self.handler.disconnect(first)
+        flush_cache()
+        second = self.session()
+        self.output.reset_mock()
+        login_mini(second, self.subject)
+        character = second.puppet
+        name, avatar = character.key, character.db.storm_avatar
+        self.assertRegex(name, r"^[\u4e00-\u9fff]{3}$")
+        self.assertTrue(avatar)
+        self.assertEqual(character.db.desc, "衣襟上绣着一艘小船。")
+        appearance = character.db.storm_appearance
+        self.assertTrue(appearance)
+        self.assertIn(appearance, str(self.output.call_args_list))
+        self.assertNotIn("旅人ABC123", str(self.output.call_args_list))
+        self.assertEqual(character.get_display_desc(character), f"{appearance}\n{character.db.desc}")
+        self.handler.disconnect(second)
+        flush_cache()
+        third = self.session()
+        self.output.reset_mock()
+        with patch("mini.accounts.random_name", side_effect=AssertionError):
+            login_mini(third, self.subject)
+        self.assertEqual(third.puppet.key, name)
+        self.assertEqual(third.puppet.db.storm_avatar, avatar)
+        self.assertEqual(third.puppet.db.storm_appearance, appearance)
+        self.assertNotIn("你的形象", str(self.output.call_args_list))
+
+    def test_backfill_offline_characters_preserves_progress_and_retries_collisions(self):
+        players = []
+        for subject, name in [(self.subject, "旅人000123"), ("b" * 64, "旅人FAB456")]:
+            session = self.session()
+            login_mini(session, subject)
+            player = session.puppet
+            player.key = name
+            del player.db.storm_avatar
+            del player.db.desc
+            self.handler.data_in(session, text=[["爬树"], {}])
+            self.handler.data_in(session, text=[["北"], {}])
+            player.db.health = 9
+            item = evennia.create_object("typeclasses.objects.Object", key="旧地图", location=player)
+            players.append((session.account.pk, player.pk, item.pk))
+            self.handler.disconnect(session)
+        flush_cache()
+        with patch("mini.accounts.random_name", side_effect=["沈听潮", "沈听潮", "顾晚舟"]):
+            self.assertEqual(backfill_legacy_travelers(), 2)
+            self.assertEqual(backfill_legacy_travelers(), 0)
+        flush_cache()
+        names = set()
+        for account_id, player_id, item_id in players:
+            player = ObjectDB.objects.get(pk=player_id)
+            names.add(player.key)
+            self.assertEqual(player.db.creator_id, account_id)
+            self.assertIsNone(player.location)
+            self.assertEqual(player.db.prelogout_location.key, "临河客栈外")
+            self.assertEqual(player.db.health, 9)
+            self.assertTrue(player.tags.has("tutorial_climbed_tree", category="tutorial_world"))
+            self.assertIn(item_id, [item.pk for item in player.contents])
+            self.assertTrue(player.db.storm_avatar)
+            self.assertTrue(player.db.desc)
+        self.assertEqual(names, {"沈听潮", "顾晚舟"})
+        resumed = self.session()
+        self.output.reset_mock()
+        login_mini(resumed, self.subject)
+        self.assertEqual(resumed.puppet.pk, players[0][1])
+        self.assertIn(resumed.puppet.db.desc, str(self.output.call_args_list))
+        self.assertFalse(resumed.puppet.db.storm_profile_pending)
+
+    def test_backfill_ignores_similar_names_and_unowned_characters(self):
+        session = self.session()
+        login_mini(session, self.subject)
+        player = session.puppet
+        player.key = "旅人ABC12G"
+        previous = (player.key, player.db.storm_avatar, player.db.desc)
+        unowned = evennia.create_object("typeclasses.characters.Character", key="旅人ABCDE1")
+        unowned.db.creator_id = session.account.pk
+        self.handler.disconnect(session)
+        self.assertEqual(backfill_legacy_travelers(), 0)
+        self.assertEqual(unowned.key, "旅人ABCDE1")
+        self.assertIsNone(unowned.db.storm_avatar)
+        other = self.session()
+        login_mini(other, self.subject)
+        self.assertEqual((other.puppet.key, other.puppet.db.storm_avatar, other.puppet.db.desc), previous)
+        other.puppet.key = "旅人888888"
+        self.handler.disconnect(other)
+        MiniPlayer.objects.filter(pk=self.subject).update(account=None)
+        self.assertEqual(backfill_legacy_travelers(), 0)
+        self.assertEqual(player.key, "旅人888888")
 
     def test_only_one_session_and_separate_players(self):
         first, retry, other = self.session(), self.session(), self.session()

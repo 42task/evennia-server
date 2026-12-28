@@ -6,6 +6,9 @@ from evennia import Command, default_cmds
 from evennia.commands.cmdhandler import CMD_NOMATCH
 from evennia.utils.utils import make_iter
 from commands.social import CmdChannel, CmdPage
+from commands.lines import LINE_HELP
+from commands.parties import PARTY_HELP
+from world import lines
 
 
 GUIDE = """|c风暴海崖 · 冒险指南|n
@@ -15,12 +18,15 @@ GUIDE = """|c风暴海崖 · 冒险指南|n
 |w对话|n　对话、掌柜 你好、幽灵 你在守护什么？、帮助 对话
 |w交谈|n　说 你好、动作 挥了挥手、耳语 人物 = 内容
 |w交流|n　在线、频道、私信、帮助 频道、帮助 私信
+|w同行|n　分线、换线 角色名、邀请 角色名、队伍、帮助 组队
 |w偏好|n　设置、样式、颜色、别名、权限
 |w旅途|n　帮助 战斗、帮助 解谜、帮助 掌柜、帮助 账号
 |w离开|n　放弃 会结束本次教学。退出游戏 可断开连接。
 输入指令后按回车。动词和目标之间可以留空格。"""
 
 TOPICS = {
+    "分线 线路 换线 切线 副本 进副本 进入副本": LINE_HELP,
+    "组队 邀请 接受邀请 拒绝邀请 队伍 队聊 离队 解散队伍": PARTY_HELP,
     "频道 channel": CmdChannel.__doc__.strip(),
     "私信 page tell": CmdPage.__doc__.strip(),
     "别名 nick nicks": "输入「别名 背 = 背包」可把指令缩短为一个字。「别名」显示列表，「别名/删除 背」取消该别名。",
@@ -34,7 +40,7 @@ TOPICS = {
     "背包 拿 取 放下 给 物品 行囊 inventory drop get give": "输入「背包」查看物品，输入「看 物品名」细看。「拿 木片」「放下 木片」「给 木片 = 旅人」可以移动物品。",
     "战斗 武器 取武器 攻击 格挡 防御 刺击 劈砍 attack parry": "在武器桶或石棺旁输入「取武器」。持有武器就能「攻击 幽灵」。「劈砍 幽灵」更稳，「刺击 幽灵」更狠。「格挡」可防御下次攻击。",
     "解谜 机关 摸索 点燃 移动 树根 按按钮 密道": "黑暗中可以反复「摸索」。找到木片就「点燃」。看清石墙后，按「移动 红根 左」的格式挪开树根。新发现的机关也可以操作。",
-    "状态 生命 位置 status": "输入「状态」查看所在地点、生命值与战斗姿态。",
+    "状态 生命 位置 status": "输入「状态」查看所在地点、生命值与战斗姿态。「看自己」查看形象，「看 角色名」打量身边的人。",
     "交谈 说 说话 耳语 动作 say whisper pose": "「说 你好」让周围人听见。「耳语 旅人 = 你好」只告诉对方。「动作 微微一笑」让大家看见你的动作。",
     "掌柜 幽灵 传音 对话 talk": (
         "输入「对话」查看能和谁说话。回复只有你能看到。\n"
@@ -91,7 +97,11 @@ class CmdStatus(Command):
         hp, limit = char.db.health, char.db.health_max
         health = f"{hp:g}／{limit:g}" if hp is not None and limit else "尚未进入冒险"
         stance = "格挡中" if char.db.combat_parry_mode else "正常"
-        self.msg(f"|c{char.get_display_name(char)}|n　{place}\n生命　{health}　　姿态　{stance}")
+        area = lines.place(char.location)
+        suffix = f"\n{area.label}" if area else ""
+        if char.db.storm_avatar:
+            suffix += f"\n形象　{char.get_display_desc(char)}"
+        self.msg(f"|c{char.get_display_name(char)}|n　{place}\n生命　{health}　　姿态　{stance}{suffix}")
 
 
 class CmdInventory(default_cmds.CmdInventory):
@@ -131,6 +141,7 @@ class CmdPickUp(default_cmds.CmdGet):
                 return
         for item in items:
             if item.move_to(caller, quiet=True, move_type="get"):
+                lines.clear_drop(item)
                 item.at_get(caller)
                 _notify(caller, item, "捡起")
             else:
@@ -157,6 +168,10 @@ class CmdDrop(default_cmds.CmdDrop):
             return
         for item in items:
             if item.move_to(caller.location, quiet=True, move_type="drop"):
+                where = lines.place(caller.location)
+                if where and where.region == "party":
+                    item.db.storm_dropped_by = caller
+                    item.tags.add(where.key, category="storm_drop")
                 item.at_drop(caller)
                 _notify(caller, item, "放下")
             else:

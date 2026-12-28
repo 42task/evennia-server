@@ -4,6 +4,8 @@ set -euo pipefail
 image=${1:?image name}
 commit=${2:?expected revision}
 python=${PYTHON:-python3}
+# Keep the existing 13-player glasses check on a single line by default.
+capacity=${STORM_TEST_LINE_CAPACITY:-30}
 run_id="mud-check-$$"
 db="$run_id-db"
 game="$run_id-game"
@@ -41,6 +43,7 @@ for i in {1..90}; do
 done
 docker exec "$db" mysqladmin --silent -h127.0.0.1 ping
 docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
+  --label stormcliff.multiplayer-test=true -e STORM_LINE_CAPACITY="$capacity" \
   -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 640m \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 96 \
   -v "$state_dir/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem \
@@ -54,7 +57,9 @@ verify_round() {
     if ! docker inspect -f '{{.State.Running}}' "$game" | grep -qx true; then return 1; fi
     if curl -fsS --max-time 3 "${origin}version.json" >/dev/null 2>&1 && docker exec "$game" python /opt/evennia/deploy/runtime/healthcheck.py; then
       "$python" deploy/verify.py "$origin" --commit "$commit" --mode "$1" --state "$state_dir/account.json"
-      if [ "$1" = resume ]; then "$python" deploy/verify_glasses.py "$origin"; fi
+      if [ "$1" = resume ] && [ "$capacity" -ge 13 ]; then
+        "$python" deploy/verify_glasses.py "$origin"
+      fi
       return
     fi
     sleep 2
@@ -65,3 +70,4 @@ verify_round() {
 verify_round create
 docker restart -t 25 "$game" >/dev/null
 verify_round resume
+"$python" deploy/verify_multiplayer.py --disposable-game "$game"

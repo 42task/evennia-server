@@ -1,0 +1,24 @@
+.modal.wide:has(.comic-reader) {width:600px;background:#090f1c;scrollbar-width:thin}
+.comic-reader {background:#090f1c;color:#f6e5c4;position:relative}
+.comic-reader.webtoon {width:min(100%,650px);margin:auto;min-height:100dvh}
+.comic-toolbar,.comic-foot,.comic-wait,.comic-reader a,.comic-reader button,.novel button.comic-link {
+  display:flex;align-items:center;justify-content:center;gap:7px;font:500 14px/1.45 "PingFang SC","Microsoft YaHei",sans-serif;
+}
+.comic-toolbar,.comic-foot {padding:6px 17px;justify-content:space-between;gap:8px;background:#10182b}
+.comic-toolbar {position:sticky;top:0;z-index:1;border-bottom:1px solid #ffeac52b}
+.comic-toolbar span {font-size:12px;color:#b9c8e2}
+.comic-reader button,.comic-reader a {text-decoration:none;padding:11px 0;color:var(--gold)}
+.comic-reader a:hover,.comic-reader button:hover,.novel button.comic-link:hover {color:white}
+.comic-wait {min-height:42vh;flex-direction:column;background:#0b1122}
+.comic-wait svg {font-size:30px}
+.comic-part img {display:block;width:100%;height:auto}
+.comic-part>a {padding:16px 0}
+.novel button.comic-link {gap:6px;border-bottom:1px solid var(--edge);color:var(--gold);width:100%;padding:12px 0}
+.novel .prologue .comic-link {margin-top:14px;border:1px solid #ffcf8660;border-radius:8px}
+.novel button.comic-link:disabled {opacity:.6}
+@media(max-width:380px) {
+  .comic-toolbar {padding:4px 12px}
+  .comic-toolbar span {font-size:11px}
+  .comic-toolbar button,.comic-toolbar a {font-size:13px;gap:3px}
+  .novel-tools {gap:13px}
+}

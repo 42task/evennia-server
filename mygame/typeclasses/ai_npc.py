@@ -41,12 +41,24 @@ class Innkeeper(DeepSeekNPC):
         character.msg("掌柜向你招了招手。输入 |w掌柜 有什么趁手的武器？|n 可以私聊。")
 
 
-def ensure_innkeeper():
-    """Populate the existing inn once, even across reloads. Never create a new room."""
-    npc = Innkeeper.objects.filter(db_key="掌柜").first()
+def create_innkeeper(room, **kwargs):
+    return create_object(
+        Innkeeper, key="掌柜", location=room, home=room, aliases=["innkeeper", "老板"], **kwargs
+    )
+
+
+def ensure_innkeeper(location=None):
+    """Prefer the local coast's innkeeper. Only backfill the public inn."""
+    if location and (instance_key := location.db.storm_key):
+        npc = Innkeeper.objects.get_by_tag(instance_key, category="storm_region").first()
+        if npc:
+            return npc
+    npc = Innkeeper.objects.filter(db_key="掌柜").exclude(db_tags__db_category="storm_region").first()
     if npc:
         return npc
-    room = ObjectDB.objects.filter(db_key__in=LABELS[17][:2], db_location__isnull=True).first()
+    room = ObjectDB.objects.filter(
+        db_key__in=LABELS[17][:2], db_location__isnull=True
+    ).exclude(db_tags__db_category="storm_region").first()
     if not isinstance(room, DefaultRoom):
         return None
-    return create_object(Innkeeper, key="掌柜", location=room, home=room, aliases=["innkeeper", "老板"])
+    return create_innkeeper(room)

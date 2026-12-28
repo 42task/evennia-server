@@ -56,5 +56,10 @@ SEARCH_AT_RESULT = "server.conf.at_search.at_search_result"
 SERVER_SESSION_CLASS = "server.conf.serversession.ServerSession"
 INSTALLED_APPS = [*INSTALLED_APPS, "mini"]
 
+# Regional concurrency, independent of the Portal's login and session limits.
+STORM_LINE_CAPACITY = int(os.environ.get("STORM_LINE_CAPACITY", "30"))
+if STORM_LINE_CAPACITY < 2:
+    raise ValueError("STORM_LINE_CAPACITY 至少为 2。")
+
 if os.environ.get("EVENNIA_PRODUCTION") == "1":
     from server.conf.production import *

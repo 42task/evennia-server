@@ -59,6 +59,15 @@ class ObjectParent(ChineseAppearance):
 
     """
 
+    def at_pre_give(self, giver, getter, **kwargs):
+        # Private maps are reused. Don't leave an item inside a fixture or mob.
+        room = giver.location
+        if room and (room.db.storm_key or "").startswith("party:"):
+            if not getter.has_account or getter.location != room:
+                giver.msg("副本里只能把物品交给在场的队友。")
+                return False
+        return super().at_pre_give(giver, getter, **kwargs)
+
 
 class Object(ObjectParent, DefaultObject):
     """

@@ -1,0 +1,14 @@
+{
+  "name": "rokid-voice",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "agora-agent-client-toolkit": "2.10.0",
+    "agora-rtc-sdk-ng": "4.25.0",
+    "agora-rtm": "2.3.0",
+    "agora-token": "2.0.7"
+  }
+}

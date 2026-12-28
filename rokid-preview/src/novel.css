@@ -1,0 +1,57 @@
+.book-link {
+  display:flex;align-items:center;gap:13px;text-align:left;width:100%;margin-top:18px;padding:14px 16px;
+  border-radius:10px;background:linear-gradient(100deg,#27344e,#1e2a44);color:var(--gold);
+  border:1px solid #ffcf8638;
+}
+.book-link:hover {border-color:var(--gold)}
+.book-link span {display:grid;gap:4px;min-width:0;flex:1}
+.book-link strong {font-weight:600;font-size:16px}
+.book-link small {color:#d4dff5;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.modal.wide:has(.novel) {width:558px}
+.sheet.novel {padding:0 30px 24px}
+.novel-cover {
+  margin:0 -30px;padding:12px 22px 17px;background:linear-gradient(180deg,#060b1b80,#09122a2b 32%,#10182b 100%),
+    linear-gradient(90deg,#0c162f9e,transparent 80%),url(/art/coast.png) center / cover;
+}
+.novel-cover h2 {font-family:"Songti SC",serif;color:#fff0ce;font-size:27px;letter-spacing:.16em;padding:10px 8px 3px;text-shadow:0 1px 6px #0a1123}
+.novel-top,.novel-top button,.chapter-tabs,.novel-tools,.novel-tools button,.coauthor>div {display:flex;align-items:center;gap:8px}
+.novel-top {justify-content:space-between}
+.novel-top button {font-size:14px;padding:7px;border-radius:5px;color:#fff;text-shadow:0 1px 4px black}
+.byline {padding:0 8px;font-size:13px;letter-spacing:.08em;color:#e1e8f5;overflow-wrap:anywhere}
+.volume {border:1px solid var(--edge);padding:9px;border-radius:6px;font:inherit;font-size:14px;background:#1b2943;color:inherit;width:100%;margin:4px 0 10px}
+.chapter-tabs {border-bottom:1px solid var(--edge);gap:20px;font-size:14px;color:var(--dim)}
+.chapter-tabs button {padding:10px 0;border-bottom:2px solid transparent}
+.chapter-tabs button[aria-pressed="true"] {color:var(--gold);border-color:currentColor}
+.chapter-tabs span {margin-left:auto;font-size:12px;color:var(--green)}
+.novel article {font-family:"Songti SC","STSong","Noto Serif CJK SC",serif;overflow-wrap:anywhere}
+.novel article h3 {font-size:23px;letter-spacing:.055em;color:#fff2da;margin:20px 0 12px}
+.novel article p {font-size:17px;color:#edf0f7;letter-spacing:.025em;line-height:1.91;white-space:pre-wrap}
+.novel article p+p {margin-top:12px}
+.novel details {margin-top:18px;font:13px/1.75 "PingFang SC",sans-serif;color:#b7c6df}
+.novel summary {cursor:pointer}
+.novel details ol {padding:8px 0 4px 22px}
+.novel-tools {margin:12px 0;gap:20px;border-top:1px solid var(--edge);padding-top:6px}
+.novel-tools button {font-size:14px;color:#dfebff;padding:6px 0}
+.novel-tools button:disabled {opacity:.5}
+.novel button:not(.primary,.secondary):enabled:hover {color:var(--gold)}
+.prologue {padding:16px 0 22px}
+.prologue svg,.coauthor svg {color:var(--gold)}
+.prologue h3 {color:#ffdfae;margin:8px 0 12px;font-size:20px}
+.prologue p {font-size:15px}
+.coauthor {background:#1e2a43;border-radius:10px;padding:14px;font-size:14px;color:#e8effb}
+.coauthor p {margin-top:8px;font-size:13px}
+.coauthor button:not(.primary,.secondary) {color:var(--gold);font-weight:600;white-space:nowrap;margin-left:auto;padding:4px 0}
+.coauthor .split button {margin-top:12px;min-height:40px}
+.chapter-form input,.chapter-form textarea {display:block;font:16px/1.7 "PingFang SC",sans-serif;color:#eaf1ff;width:100%;margin-top:8px}
+.chapter-form textarea {height:35dvh;padding:12px 14px;border:1px solid #435478;background:#0a1123;border-radius:7px;resize:vertical}
+.chapter-form textarea:focus-visible {outline:2px solid var(--gold)}
+.voice-line .chapter-link {margin-left:auto;display:flex;align-items:center;gap:1cqw;font-weight:650;color:#abffbf;white-space:nowrap}
+.voice-line .chapter-link:hover {text-decoration:underline}
+@media(max-width:560px) {
+  .sheet.novel {padding:0 18px 18px}
+  .novel-cover {margin:0 -18px;padding:8px 10px 14px}
+  .chapter-tabs {gap:13px;font-size:13px}
+  .chapter-tabs span {font-size:11px}
+  .novel article p {font-size:16px}
+  .coauthor {padding:11px;font-size:13px}
+}
