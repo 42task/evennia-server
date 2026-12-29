@@ -7,17 +7,20 @@ import os
 import re
 import secrets
 import tempfile
-from threading import Event, Lock
+from queue import SimpleQueue
+from threading import BoundedSemaphore, Event, Lock, Thread
 import time
 
 from speech import reply
 from speech.audio import decode
-from speech.agent_transcript import Transcript
+from speech.agent_transcript import Ambiguous, Transcript
 
 BASE = "/cn/api/conversational-ai-agent/v2/projects/"
 COMPLETIONS = "https://g.4mr.cn/mud/speech/agent/completions"
 _config_lock = Lock()
 _service = None
+# At most two active turns and two sessions finishing their /leave calls.
+_sessions = BoundedSemaphore(4)
 
 
 def configured(env):
@@ -93,12 +96,12 @@ class Task:
             client.close()
 
     @contextmanager
-    def running(self, check):
-        with reply.authorize() as key, self._session(check, key):
+    def running(self, check, streaming=False):
+        with reply.authorize() as key, self._session(check, key, streaming):
             yield
 
     @contextmanager
-    def _session(self, check, key):
+    def _session(self, check, key, streaming):
         check()
         deadline = time.monotonic() + 11
         result = self.request("/join", {
@@ -107,6 +110,9 @@ class Task:
                 "channel": self.channel, "token": self.token,
                 "agent_rtc_uid": self.publisher, "remote_rtc_uids": [self.uid],
                 "idle_timeout": 10,
+                **({"turn_detection": {"mode": "default", "config": {
+                    "end_of_speech": {"mode": "vad", "vad_config": {"silence_duration_ms": 320}}
+                }}} if streaming else {}),
                 "advanced_features": {"enable_rtm": False},
                 "parameters": {"data_channel": "datastream", "opt_out": True},
                 "asr": {"language": "zh-CN", "vendor": "fengming",
@@ -153,12 +159,13 @@ class Capture:
         self.cancelled = cancelled
         self.connected = Event()
         self.failed = Event()
+        self.ambiguous = Event()
         self.lock = Lock()
         self.updated = 0
         self.frames = 0
 
     def receive(self, sender, payload):
-        if str(sender) != self.publisher:
+        if str(sender) != self.publisher or self.ambiguous.is_set():
             return
         with self.lock:
             self.frames += 1
@@ -171,12 +178,16 @@ class Capture:
                 # Only transitions in the complete user caption reset the timer.
                 if self.transcript.final() != previous:
                     self.updated = time.monotonic()
+            except Ambiguous:
+                self.ambiguous.set()
             except Exception:
                 self.failed.set()
 
     def check(self):
         if self.cancelled():
             raise Cancelled()
+        if self.ambiguous.is_set():
+            raise Ambiguous()
         if self.failed.is_set():
             raise Unavailable()
 
@@ -210,7 +221,78 @@ class Capture:
         return ""
 
 
-def transcribe(wav, cancelled):
+    def stream(self, connection, read, partial):
+        """Keep live PCM paced and catch up with frames buffered during join."""
+        import audioop
+
+        size = 640  # 20 ms at 16 kHz, one signed short per sample
+        pending = bytearray()
+        preroll = 2  # brief silence for the RTC publication
+        sent = ""
+        ended = False
+        tail = None
+        last_voice = 0
+        next_frame = time.monotonic()
+        while True:
+            self.check()
+            with self.lock:
+                text = self.transcript.text()
+                final = self.transcript.final()
+                updated = self.updated
+            if text and text != sent:
+                partial(text)
+                sent = text
+            if not preroll and not ended and len(pending) <= 5 * size:
+                # Look ahead without holding back the current frame. In
+                # steady state a device supplies five RTC frames every 100 ms.
+                chunk = read(.02 if len(pending) < size else 0)
+                if chunk is None:
+                    if len(pending) < size:
+                        continue
+                elif chunk:
+                    pending.extend(chunk)
+                    if len(pending) < size:
+                        continue
+                else:
+                    ended = True
+
+            now = time.monotonic()
+            if ended and not pending:
+                if tail is None:
+                    tail = now
+                # Never use an interim caption as a fallback. Allow a short
+                # interval for corrections, without waiting for Agent teardown.
+                if final and now >= max(tail + .1, updated + .06, last_voice + .45):
+                    with self.lock:
+                        self.check()
+                        if self.transcript.final() == final and self.updated == updated:
+                            return final
+                if now - tail >= 4:
+                    self.check()
+                    if not self.frames:
+                        raise Unavailable()
+                    return ""
+
+            backlog = len(pending) > 5 * size
+            frame = pending[:size]
+            del pending[:size]
+            if preroll:
+                preroll -= 1
+            # Speech after a finalized segment could be a veto or correction.
+            if frame and audioop.rms(frame, 2) > 300:
+                if final:
+                    return ""
+                last_voice = now
+            if connection.push_audio_pcm_data(frame.ljust(size, b"\0"), 16000, 1) != 0:
+                raise Unavailable()
+            # Feed the RTC sender's buffer faster during catch-up. Keep every
+            # sample, the 16 kHz rate and frame order, including the last frame.
+            next_frame = max(now, next_frame) + (.003 if backlog else .02)
+            time.sleep(max(0, next_frame - time.monotonic()))
+
+
+@contextmanager
+def _connected(cancelled, streaming):
     from agora.rtc.agora_base import RTCConnConfig, RtcConnectionPublishConfig
     from agora.rtc.rtc_connection_observer import IRTCConnectionObserver
     from agora.rtc.local_user_observer import IRTCLocalUserObserver
@@ -224,7 +306,6 @@ def transcribe(wav, cancelled):
 
     task = Task(sign, os.environ)
     capture = Capture(task, cancelled)
-    pcm = decode(wav)
 
     class Events(IRTCConnectionObserver, IRTCLocalUserObserver):
         def on_connected(self, *args):
@@ -255,15 +336,19 @@ def transcribe(wav, cancelled):
                 connection.connect(user_token, task.channel, task.uid) != 0):
             raise Unavailable()
         deadline = time.monotonic() + 6
-        while not capture.connected.wait(.05):
-            capture.check()
-            if time.monotonic() >= deadline:
-                raise Unavailable()
-        if connection.publish_audio() != 0:
-            raise Unavailable()
         try:
-            with task.running(capture.check):
-                return capture.send(connection, pcm)
+            # connect() is asynchronous. Join the Agent while RTC connects.
+            with task.running(capture.check, streaming):
+                while not capture.connected.wait(.05):
+                    capture.check()
+                    if time.monotonic() >= deadline:
+                        raise Unavailable()
+                capture.check()
+                if connection.publish_audio() != 0:
+                    raise Unavailable()
+                yield capture, connection
+        except Ambiguous:
+            raise
         except (ValueError, AttributeError) as exc:
             # Malformed provider replies are not a WAV format error.
             raise Unavailable() from exc
@@ -272,3 +357,41 @@ def transcribe(wav, cancelled):
             connection.disconnect()
         finally:
             connection.release()
+
+
+def transcribe(wav, cancelled):
+    pcm = decode(wav)
+    try:
+        with _connected(cancelled, False) as (capture, connection):
+            return capture.send(connection, pcm)
+    except Ambiguous:
+        return ""
+
+
+def transcribe_stream(read, cancelled, partial):
+    """Return before /leave without detaching any active transcription."""
+    outcome = SimpleQueue()
+
+    def recognize():
+        try:
+            with _connected(cancelled, True) as (capture, connection):
+                outcome.put(capture.stream(connection, read, partial))
+        except Ambiguous:
+            outcome.put("")
+        except Exception:
+            outcome.put(None)
+        finally:
+            _sessions.release()
+
+    if not _sessions.acquire(blocking=False):
+        from speech.stream import Busy
+        raise Busy()
+    try:
+        Thread(target=recognize, daemon=True).start()
+    except Exception:
+        _sessions.release()
+        raise
+    result = outcome.get()
+    if result is None:
+        raise Unavailable()
+    return result

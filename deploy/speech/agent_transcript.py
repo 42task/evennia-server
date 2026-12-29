@@ -16,6 +16,10 @@ _MAX_JSON = 16384
 _MAX_PARTS = 64
 
 
+class Ambiguous(ValueError):
+    """More than one utterance or a correction after a final caption."""
+
+
 def _unique(pairs):
     obj = dict(pairs)
     if len(obj) != len(pairs):
@@ -82,12 +86,14 @@ class Transcript:
                 raise ValueError
             if message.get("object") == "user.transcription":
                 self._accept(message)
-        except (ValueError, RecursionError):
+        except (ValueError, RecursionError) as error:
             # Never release an earlier positive command after malformed input.
             self._failed = True
             self._pending.clear()
             self._text = ""
             self._final = False
+            if isinstance(error, Ambiguous):
+                raise
             raise ValueError("invalid agent transcript") from None
 
     def _fragment(self, payload):
@@ -119,8 +125,8 @@ class Transcript:
         # Each caption replaces the previous hypothesis. A second utterance
         # or contradiction after completion cannot safely select one action.
         if self._key is not None and self._key != (turn, stream):
-            raise ValueError
+            raise Ambiguous()
         if self._final and (not final or self._text != text):
-            raise ValueError
+            raise Ambiguous()
         self._key = (turn, stream)
         self._text, self._final = text, final

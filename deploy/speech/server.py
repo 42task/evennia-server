@@ -202,7 +202,11 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
+    from speech import stream
+
     if os.environ.get("STORM_SPEECH") != "1" or not provider.ready():
         raise SystemExit(1)
-    with Server(4175, int(os.environ.get("STORM_SPEECH_DAILY_LIMIT", "300"))) as service:
-        service.serve_forever()
+    limit = int(os.environ.get("STORM_SPEECH_DAILY_LIMIT", "300"))
+    with Server(4175, limit) as service, stream.serve(service.grants) as streaming:
+        threading.Thread(target=service.serve_forever, daemon=True).start()
+        streaming.serve_forever()

@@ -16,6 +16,9 @@ import re
 import subprocess
 import wave
 
+from websockets.exceptions import WebSocketException
+from websockets.sync.client import connect
+
 from verify_glasses import Player, gather_glasses, local_port, post
 
 
@@ -74,6 +77,30 @@ def request(port, path, body, statuses, headers=None):
         client.close()
 
 
+def verify_stream(port, audio, spent, fresh):
+    url = f"ws://127.0.0.1:{port}/mud/speech/stream"
+    with wave.open(BytesIO(audio), "rb") as clip:
+        pcm = clip.readframes(clip.getnframes())
+
+    def expect(ws, data, message):
+        check(json.loads(ws.recv(timeout=5)) == data, message)
+
+    for token in (spent, fresh):
+        with connect(url, origin="null", proxy=None, compression=None, open_timeout=5,
+                     close_timeout=1, max_size=4096) as ws:
+            ws.send(json.dumps({"type": "start", "token": token}))
+            if token == spent:
+                expect(ws, {"type": "error", "status": 401}, "上传过 WAV 的票据不可用于流式识别")
+                continue
+            expect(ws, {"type": "ready"}, "流式录音未就绪")
+            ws.send(pcm[:3200])
+            expect(ws, {"type": "partial", "transcript": "我想爬上"}, "松手前未收到临时字幕")
+            ws.send(pcm[3200:])
+            ws.send(json.dumps({"type": "end", "bytes": len(pcm)}))
+            expect(ws, {"type": "final", "transcript": "我想爬上那棵老树。", "command": "爬树"},
+                   "流式最终转写或行动建议有误")
+
+
 def verify(port):
     for path in ("/prepare", "/mud/speech/prepare", "/mud/mini/prepare"):
         request(port, path, b"{}", (404,))
@@ -114,13 +141,17 @@ def verify(port):
         result = turn(ticket, (200,))
         check(result == {"transcript": "爬树", "command": ""}, "转写结果有误，或调用了外部命令分类")
         turn(ticket, (401, 403, 409))
+        fresh = post(port, "speech", eye.token, mode="world")["token"]
+        check(fresh != ticket, "重复签发语音票据")
+        verify_stream(port, audio, ticket, fresh)
+        turn(fresh, (401,))
         eye.text.clear()
         eye.send("状态")
         eye.hear("生命", "语音请求后仍可正常执行游戏指令")
         session = eye.token
         eye.close()
         post(port, "speech", session, expected=409, mode="control")
-    print("离线语音通过，临时票据只能使用一次，游戏会话和录音授权相互独立。", flush=True)
+    print("离线语音通过，松手前收到临时字幕，松手后定稿，WAV 与流式票据均不可重放。", flush=True)
 
 
 if __name__ == "__main__":
@@ -134,5 +165,6 @@ if __name__ == "__main__":
         verify(port)
     except RuntimeError as exc:
         raise SystemExit(f"语音验证失败，{exc}") from None
-    except (OSError, http.client.HTTPException, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+    except (OSError, http.client.HTTPException, WebSocketException, subprocess.SubprocessError,
+            ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"语音验证失败，连接或数据异常（{type(exc).__name__}）") from None
