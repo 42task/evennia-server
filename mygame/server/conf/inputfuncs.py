@@ -50,3 +50,22 @@ as argument.
 #
 #     """
 #     pass
+
+
+def coast_room(session, *args, **kwargs):
+    """Optional read-only snapshot for a logged-in WebSocket player."""
+    if session.protocol_key != "websocket" or not session.logged_in:
+        return
+    viewer = session.get_puppet()
+    if viewer is None:
+        return
+    import json
+    from mini.rooms import glasses_room
+    from world.coast_board import coast_board
+    from world.endings import add_to_snapshot
+    snapshot = glasses_room(viewer)
+    snapshot.pop("voiceRoom", None)
+    snapshot["board"] = coast_board(viewer, snapshot)
+    if session.account and session.account == viewer.account:
+        add_to_snapshot(viewer, snapshot)
+    session.data_out(coast_room=json.dumps(snapshot, ensure_ascii=False, allow_nan=False))

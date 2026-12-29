@@ -3,6 +3,7 @@
 import random
 
 from django.conf import settings
+from django.db import transaction
 
 from evennia import (
     TICKER_HANDLER, CmdSet, Command, DefaultExit, DefaultRoom, create_object,
@@ -10,6 +11,7 @@ from evennia import (
 )
 from commands.innkeeper import CmdInnkeeper
 from typeclasses.objects import ChineseAppearance
+from world import endings
 from .objects import LightSource
 
 _SEARCH_AT_RESULT = utils.object_from_module(settings.SEARCH_AT_RESULT)
@@ -96,11 +98,26 @@ class CmdTutorialGiveUp(default_cmds.MuxCommand):
 
     def func(self):
         # The other OutroRoom is the victory epilogue, not the abort destination.
-        outro = OutroRoom.objects.filter(db_key="暂别旅途").first() or OutroRoom.objects.all().first()
+        outro = OutroRoom.objects.filter(db_key="暂别旅途").order_by("pk").first() or OutroRoom.objects.all().first()
         if not outro:
             self.caller.msg("找不到离开教学世界的出口，请联系管理员。")
             return
-        self.caller.move_to(outro, move_type="teleport")
+        self.caller.move_to(outro, move_type="give_up")
+
+
+class CmdStandWatch(Command):
+    """在古墓取得神兵后，可接替尚未被击败的幽灵守夜，结束本次冒险。"""
+
+    key = endings.WATCH
+    arg_regex = r"^$"
+    help_category = "教学世界"
+
+    def func(self):
+        door = endings.watch_exit(self.caller)
+        if not door:
+            self.caller.msg("这里还不能接替守夜。")
+            return
+        self.caller.move_to(door.destination, move_type="stand_watch", exit_obj=door)
 
 
 class TutorialRoomCmdSet(CmdSet):
@@ -112,6 +129,7 @@ class TutorialRoomCmdSet(CmdSet):
         self.add(CmdTutorialSetDetail())
         self.add(CmdTutorialLook())
         self.add(CmdTutorialGiveUp())
+        self.add(CmdStandWatch())
 
 
 class TutorialRoom(ChineseAppearance, DefaultRoom):
@@ -207,6 +225,7 @@ class IntroRoom(TutorialRoom):
             return
         health = self.db.char_health or 20
         character.db.health = character.db.health_max = health
+        character.tags.remove(endings.VICTORY_TAG, category="tutorial_world")
         if character.is_superuser:
             character.msg("|r你正以管理员身份游玩，部分机关和谜题会忽略你。输入 |w降权|r 即可体验普通玩家的旅程。|n")
         elif character.account and not character.account.attributes.get("_quell"):
@@ -541,9 +560,11 @@ class OutroRoom(TutorialRoom):
         super().at_object_creation()
         self.db.tutorial_info = "抵达这里时，本次冒险中的临时物品和谜题进度会清除。"
 
+    @transaction.atomic
     def at_object_receive(self, character, source_location, move_type="move", **kwargs):
         if character.ndb.batch_batchmode or not character.has_account:
             return
+        endings.award(character, source_location, self, move_type)
         for attr in ("health_max", "health", "last_climbed", "puzzle_clue",
                      "combat_parry_mode", "tutorial_bridge_position"):
             character.attributes.remove(attr)

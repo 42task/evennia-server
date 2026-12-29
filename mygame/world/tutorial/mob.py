@@ -83,6 +83,16 @@ class Mob(DeepSeekDialogue, TutorialObject, original.Mob):
         if self.location:
             self.location.msg_contents("一阵寒气袭来，雾中浮现出幽灵的身影。", exclude=self)
 
+    def at_hit(self, weapon, attacker, damage):
+        from world.endings import mark_victory
+
+        # Evennia removes the ghost from its room on the lethal blow. A
+        # respawn or an administrator's moboff must never grant kill credit.
+        room = self.location
+        super().at_hit(weapon, attacker, damage)
+        if room and self.db.is_dead:
+            mark_victory(attacker, room)
+
     def do_attack(self, *args, **kwargs):
         """按原版的三刺两砍选招。索敌用存档名，旁观者看到角色的中文显示名。"""
         if random.random() < 0.01 and self.db.irregular_msgs:
