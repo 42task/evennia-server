@@ -2,6 +2,7 @@
 policy too, so importing this module must not load Evennia or the ORM.
 """
 
+import re
 from math import isfinite
 
 
@@ -27,14 +28,26 @@ _COMMANDS = _EXITS.union(_MOVES, (
 
 
 def allowed_glasses_command(text):
-    """Only fixed gameplay commands and a single line of plain room speech."""
-    if not isinstance(text, str) or not 1 <= len(text) <= 122:
+    """Gameplay, confirmed public speech or a private question for one NPC."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 123:
         return False
     if text in _COMMANDS:
         return True
-    if not text.startswith("说 "):
+    if text.startswith("掌柜 "):
+        words = text[3:]
+        # cmdparser strips initial separators before the NPC sees the question.
+        # A transcription must never invoke the destructive memory shortcut.
+        question = words.lstrip("，,：: ").strip()
+        if not question or any(token in words for token in ("清空记忆", "清空对话", "忘记对话", "/", "；")):
+            return False
+        # Keep the same boundary for old clients that predate on-device filtering.
+        compact = re.sub(r"[\s，。？！、,.!?]", "", question)
+        if not compact or re.search(r"密码|验证码|密钥|令牌|api.?key|token", compact, re.I):
+            return False
+    elif text.startswith("说 ") and len(text) <= 122:
+        words = text[2:]
+    else:
         return False
-    words = text[2:]
     return bool(words and words == words.strip() and words.isprintable()
                 and not any(ch in words for ch in "|$<>;{}\\"))
 
@@ -100,6 +113,10 @@ def glasses_room(viewer):
     }
     if avatar := viewer.db.storm_avatar:
         result["avatar"] = avatar
+    if identity := viewer.db.storm_identity:
+        result["identity"] = identity
+    if color := viewer.db.storm_color:
+        result["color"] = color
     inventory = viewer.contents
     weapon = max((obj for obj in inventory if isinstance(obj, TutorialWeapon)),
                  key=lambda obj: bool(obj.db.magic), default=None)

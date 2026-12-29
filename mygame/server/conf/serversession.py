@@ -109,7 +109,13 @@ class ServerSession(BaseServerSession):
         try:
             from mini.accounts import login_mini
 
-            login_mini(self, self.suid)
+            # Consume the optional lobby choice before login syncs this
+            # session back to the Portal. It never identifies the player.
+            traveler = self.server_data.pop("traveler", None)
+            if self.protocol_key == "rokid-glasses" and traveler is not None:
+                login_mini(self, self.suid, traveler=traveler)
+            else:
+                login_mini(self, self.suid)
             self.data_out(mini_ready="ok")
             if self.protocol_key == "rokid-glasses":
                 self._publish_room()

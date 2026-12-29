@@ -1,4 +1,4 @@
-"""Resolve verified WeChat and Storm Coast devices to the same game identity."""
+"""Resolve verified WeChat and standalone Rokid identities for Storm Coast."""
 
 import http.client
 import json
@@ -58,13 +58,28 @@ def verify_mini(authorization):
 
 
 def verify_glasses(authorization):
-    """Require explicit signed-device claims from the issuer, even for /me."""
+    """Accept only the issuer's game-specific, mutually exclusive session types."""
     client = http.client.HTTPSConnection("g.4mr.cn", timeout=4)
     try:
         info = _profile(client, "/api/v1/games/storm-coast/me", authorization)
-        if (info.get("sessionKind") != "device" or info.get("gameId") != "storm-coast"
+        user = info.get("user")
+        if info.get("gameId") != "storm-coast" or not isinstance(user, dict):
+            raise LoginError(403)
+        if info.get("sessionKind") == "rokid":
+            # The issuer alone resolves the Rokid proof. A standalone session
+            # must not carry any WeChat, phone or device-binding claims.
+            if (set(info) != {"gameId", "sessionKind", "rokidVerified", "user"}
+                    or info["rokidVerified"] is not True
+                    or set(user) != {"id"} or not isinstance(user["id"], str)
+                    or not re.fullmatch(r"rk_[0-9a-f]{64}", user["id"])):
+                raise LoginError(403)
+            return salted_hmac(
+                "g.4mr.cn:storm-coast:rokid:v1", user["id"], algorithm="sha256"
+            ).hexdigest()
+        if (info.get("sessionKind") != "device" or "rokidVerified" in info
+                or "rokidVerified" in user
                 or info.get("signed") is not True or info.get("deviceBound") is not True):
             raise LoginError(403)
-        return _subject(info.get("user"))
+        return _subject(user)
     finally:
         client.close()

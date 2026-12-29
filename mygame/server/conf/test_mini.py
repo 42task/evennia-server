@@ -1,6 +1,7 @@
 """Network-free checks of the mini protocol's account and message boundaries."""
 
 from base64 import urlsafe_b64decode
+from copy import deepcopy
 from hashlib import sha256
 import json
 from io import BytesIO
@@ -8,12 +9,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from django.test import SimpleTestCase
-from twisted.internet.defer import Deferred, fail, succeed
+from django.utils.crypto import salted_hmac
+from twisted.internet.defer import Deferred, fail, maybeDeferred, succeed
 from twisted.internet.task import Clock
 
 from server.conf.mini_identity import LoginError, verify_glasses, verify_mini
 from server.conf.mini_portal import MiniResource, MiniSession
 from server.conf.room_voice import issue_voice
+from server.conf.serversession import ServerSession
 
 
 VOICE_ROOM = "sc_" + "c" * 32
@@ -21,6 +24,16 @@ VOICE_ENV = {
     "AGORA_APP_ID": "a" * 32, "AGORA_APP_CERTIFICATE": "b" * 32,
     "AGORA_WHIP_BASE_URL": "https://ap-webrtc-whip.ap.sd-rtn.com",
 }
+ROKID_PROFILE = {
+    "gameId": "storm-coast", "sessionKind": "rokid", "rokidVerified": True,
+    "user": {"id": "rk_" + "a1" * 32},
+}
+TRAVELER = {"name": "沈听潮", "avatar": "plume", "identity": "引航员", "color": "月白"}
+
+
+def issuer_reply(data):
+    return Mock(status=data if type(data) is int else 200,
+                read=lambda _: json.dumps(data).encode())
 
 
 class TestWhip(SimpleTestCase):
@@ -68,12 +81,8 @@ class TestIdentity(SimpleTestCase):
         with patch("server.conf.mini_identity.http.client.HTTPSConnection") as https:
             client = https.return_value
 
-            def response(data):
-                return Mock(status=data if type(data) is int else 200,
-                            read=lambda _: json.dumps(data).encode())
-
             def check(*rows):
-                client.getresponse.side_effect = list(map(response, rows))
+                client.getresponse.side_effect = list(map(issuer_reply, rows))
                 return verify_mini(header)
 
             subject = check(bind, good)
@@ -102,24 +111,25 @@ class TestIdentity(SimpleTestCase):
         auth = "Bearer " + "1" * 64
         client = https.return_value
 
-        def reply(data):
-            return Mock(status=data if type(data) is int else 200,
-                        read=lambda _: json.dumps(data).encode())
-
-        client.getresponse.return_value = reply(device)
+        client.getresponse.return_value = issuer_reply(device)
         subject = verify_glasses(auth)
+        self.assertEqual(subject, salted_hmac("g.4mr.cn:mini:v1", "11", algorithm="sha256").hexdigest())
         https.assert_called_once_with("g.4mr.cn", timeout=4)
         client.request.assert_called_once_with("GET", "/api/v1/games/storm-coast/me",
                                                headers={"Authorization": auth})
         client.close.assert_called_once()
-        client.getresponse.side_effect = [reply({"items": []}), reply({"user": user})]
+        client.getresponse.side_effect = [issuer_reply({"items": []}), issuer_reply({"user": user})]
         self.assertEqual(subject, verify_mini("Bearer " + "a" * 64))
         client.getresponse.side_effect = None
+        client.getresponse.return_value = issuer_reply({**device, "rokidBound": True, "bound": True})
+        self.assertEqual(verify_glasses(auth), subject)
 
         for status, invalid in (
             (401, 401), (401, 403), (429, 429), (503, 302),
             (403, {"user": user, "deviceBound": True}),
             (403, {**device, "sessionKind": "mini"}),
+            (403, {**device, "rokidVerified": True}),
+            (403, {**device, "user": {**user, "rokidVerified": True}}),
             (403, {**device, "gameId": "pocket-gb"}),
             (403, {**device, "signed": 1}), (403, {**device, "deviceBound": "true"}),
             (403, {**device, "user": {**user, "phoneVerified": 1}}),
@@ -127,10 +137,58 @@ class TestIdentity(SimpleTestCase):
             (503, {**device, "user": {**user, "id": 11}}),
             (503, {**device, "padding": " " * 65536}),
         ):
-            client.getresponse.return_value = reply(invalid)
+            client.getresponse.return_value = issuer_reply(invalid)
             with self.assertRaises(LoginError) as error:
                 verify_glasses(auth)
             self.assertEqual(error.exception.status, status)
+
+    @patch("server.conf.mini_identity.http.client.HTTPSConnection")
+    def test_standalone_rokid_uses_only_issuer_verified_id_and_separate_namespace(self, https):
+        client = https.return_value
+        client.getresponse.return_value = issuer_reply(ROKID_PROFILE)
+        auth = "Bearer " + "1" * 64
+        subject = verify_glasses(auth)
+        https.assert_called_once_with("g.4mr.cn", timeout=4)
+        client.request.assert_called_once_with("GET", "/api/v1/games/storm-coast/me",
+                                               headers={"Authorization": auth})
+        client.close.assert_called_once()
+        self.assertEqual(subject, salted_hmac(
+            "g.4mr.cn:storm-coast:rokid:v1", ROKID_PROFILE["user"]["id"], algorithm="sha256"
+        ).hexdigest())
+        self.assertEqual(verify_glasses("Bearer " + "2" * 64), subject)
+        other = {**ROKID_PROFILE, "user": {"id": "rk_" + "b" * 64}}
+        client.getresponse.return_value = issuer_reply(other)
+        self.assertNotEqual(verify_glasses(auth), subject)
+        client.getresponse.side_effect = [issuer_reply({"items": []}), issuer_reply(ROKID_PROFILE)]
+        with self.assertRaises(LoginError) as error:
+            verify_mini(auth)
+        self.assertEqual(error.exception.status, 403)
+
+    @patch("server.conf.mini_identity.http.client.HTTPSConnection")
+    def test_reject_unverified_mixed_or_malformed_rokid_profile(self, https):
+        invalid = [
+            {**ROKID_PROFILE, "gameId": "other"},
+            {**ROKID_PROFILE, "sessionKind": "device"},
+            {**ROKID_PROFILE, "sessionKind": "mini"},
+            {**ROKID_PROFILE, "user": None}, {**ROKID_PROFILE, "user": []},
+            {**ROKID_PROFILE, "user": {}},
+        ]
+        invalid.extend({k: v for k, v in ROKID_PROFILE.items() if k != field}
+                       for field in ROKID_PROFILE)
+        invalid.extend({**ROKID_PROFILE, "rokidVerified": value}
+                       for value in (False, 1, "true", None))
+        invalid.extend({**ROKID_PROFILE, "user": {"id": uid}}
+                       for uid in (11, "11", None, "a" * 64, "rk_" + "A" * 64,
+                                   "rk_" + "a" * 63, "rk_" + "a" * 65, "rk_" + "a" * 64 + "\n"))
+        for field in ("signed", "deviceBound", "rokidBound", "phoneVerified"):
+            invalid.append({**ROKID_PROFILE, field: True})
+            invalid.append({**ROKID_PROFILE, "user": {**ROKID_PROFILE["user"], field: False}})
+        for profile in invalid:
+            with self.subTest(profile=profile):
+                https.return_value.getresponse.return_value = issuer_reply(profile)
+                with self.assertRaises(LoginError) as error:
+                    verify_glasses("Bearer " + "1" * 64)
+                self.assertEqual(error.exception.status, 403)
 
 
 def request():
@@ -230,8 +288,8 @@ class TestGlasses(SimpleTestCase):
         self.assertNotIn(session.token, synced)
         return session
 
-    def test_only_empty_body_and_separate_verification_with_shared_capacity(self):
-        for body in ({"gameId": "storm-coast"}, {"subject": self.subject}, [], " " * 4096):
+    def test_separate_verification_with_shared_capacity(self):
+        for body in ({"gameId": "storm-coast"}, {"subject": self.subject}, ROKID_PROFILE, [], " " * 4096):
             self.post("glasses", self.device, body).setResponseCode.assert_called_once_with(400)
         self.post("glasses", "bad").setResponseCode.assert_called_once_with(401)
         self.worker.assert_not_called()
@@ -249,6 +307,63 @@ class TestGlasses(SimpleTestCase):
             self.post(path, self.device).setResponseCode.assert_called_once_with(503)
         self.assertEqual(self.resource.verifying, 6)
 
+    def test_invalid_selections_do_not_trigger_legacy_login_fallback(self):
+        for body in (
+            {"name": TRAVELER["name"]}, {**TRAVELER, "subject": self.subject},
+            {**TRAVELER, "name": "未知名字"}, {**TRAVELER, "avatar": []},
+            {**TRAVELER, "identity": "掌柜"}, {**TRAVELER, "color": None},
+        ):
+            with self.subTest(body=body):
+                self.post("glasses", self.device, body).setResponseCode.assert_called_once_with(422)
+        self.post("login", self.device, TRAVELER).setResponseCode.assert_called_once_with(400)
+        self.worker.assert_not_called()
+        self.handler.connect.assert_not_called()
+
+    def sync_login(self, portal):
+        server = ServerSession()
+        server.load_sync_data(deepcopy(portal.get_sync_data()))
+        server.sessionhandler = Mock()
+        server.sessionhandler.get.return_value = server
+        # Exercise the actual sync and join hooks without starting a game world.
+        join = Mock()
+        with patch.dict("sys.modules", {"mini.accounts": SimpleNamespace(login_mini=join)}):
+            server._join_mini()
+        server.sessionhandler.data_out.assert_called_once_with(server, mini_ready="ok")
+        self.assertNotIn("traveler", server.get_sync_data()["server_data"])
+        return server, join
+
+    @patch("server.conf.mini_identity.http.client.HTTPSConnection")
+    def test_rokid_selection_crosses_session_sync_once_and_never_changes_identity(self, https):
+        self.worker.side_effect = maybeDeferred
+        https.return_value.getresponse.return_value = issuer_reply(ROKID_PROFILE)
+        login = self.post("glasses", self.device, TRAVELER)
+        portal = self.handler.connect.call_args.args[0]
+        subject = salted_hmac(
+            "g.4mr.cn:storm-coast:rokid:v1", ROKID_PROFILE["user"]["id"], algorithm="sha256"
+        ).hexdigest()
+        synced = portal.get_sync_data()
+        self.assertEqual(synced["server_data"], {"traveler": TRAVELER})
+        self.assertEqual(synced["suid"], subject)
+        for private in (self.device, portal.token, ROKID_PROFILE["user"]["id"]):
+            self.assertNotIn(private, json.dumps(synced))
+
+        server, join = self.sync_login(portal)
+        join.assert_called_once_with(server, subject, traveler=TRAVELER)
+        portal.logged_in = True
+        portal.send_mini_ready()
+        self.assertNotIn("traveler", portal.get_sync_data()["server_data"])
+        self.assertEqual(json.loads(login.write.call_args.args[0]), {"token": portal.token})
+
+    def test_empty_login_keeps_the_original_server_call_for_both_protocols(self):
+        for path in ("login", "glasses"):
+            with self.subTest(path=path):
+                self.worker.return_value = succeed(self.subject)
+                self.post(path, self.device, {})
+                portal = self.handler.connect.call_args.args[0]
+                self.assertNotIn("traveler", portal.server_data)
+                server, join = self.sync_login(portal)
+                join.assert_called_once_with(server, self.subject)
+
     def test_room_and_text_share_replay_cursor_but_never_share_fields(self):
         session = self.open_session()
         for packet in (None, {}, "null", "[]", "{", '{"hp":NaN}', '{"name":"\\ud800"}',
@@ -265,6 +380,24 @@ class TestGlasses(SimpleTestCase):
         self.assertEqual(json.loads(replay.write.call_args.args[0]),
                          {"messages": [{"id": 1, "room": room}, {"id": 2, "text": "你好"}]})
         self.post("poll", session.token, {"after": 3}).setResponseCode.assert_called_once_with(400)
+
+    def test_only_trusted_keeper_dialogue_requests_the_male_voice(self):
+        session = self.open_session()
+        for action in ("说", "传音"):
+            text = f"|y掌柜{action}|n“客官，请进。”"
+            session.send_text(text)
+            session.send_text(text, options={"npc_voice": "keeper"})
+        session.send_text("旅人说“掌柜说你好”", options={"npc_voice": "keeper"})
+        session.send_text("掌柜传音“客官，喝茶！今天有雨。”", options={"npc_voice": "keeper"})
+        replay = self.post("poll", session.token, {"after": 0})
+        self.assertEqual(json.loads(replay.write.call_args.args[0])["messages"], [
+            {"id": 1, "text": "掌柜说“客官，请进。”"},
+            {"id": 2, "text": "客官，请进。", "speaker": "keeper"},
+            {"id": 3, "text": "掌柜传音“客官，请进。”"},
+            {"id": 4, "text": "客官，请进。", "speaker": "keeper"},
+            {"id": 5, "text": "旅人说“掌柜说你好”"},
+            {"id": 6, "text": "客官，喝茶！", "speaker": "keeper"},
+        ])
 
     def test_only_allowlisted_commands_reach_server_and_are_rate_limited(self):
         session = self.open_session()
@@ -294,6 +427,32 @@ class TestGlasses(SimpleTestCase):
         self.assertIsNone(session._device_authorization)
         self.handler.disconnect.assert_called_once_with(session)
         self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(409)
+
+    @patch("server.conf.mini_identity.http.client.HTTPSConnection")
+    def test_rokid_recheck_closes_revoked_or_reassigned_sessions(self, https):
+        self.worker.side_effect = maybeDeferred  # Run the real verifier against the mock issuer.
+        self.subject = salted_hmac(
+            "g.4mr.cn:storm-coast:rokid:v1", ROKID_PROFILE["user"]["id"], algorithm="sha256"
+        ).hexdigest()
+        for changed in (
+            401, {**ROKID_PROFILE, "rokidVerified": False},
+            {**ROKID_PROFILE, "user": {"id": "rk_" + "c" * 64}},
+            {"gameId": "storm-coast", "sessionKind": "device", "signed": True,
+             "deviceBound": True, "user": {"id": "11", "phoneVerified": True}},
+        ):
+            with self.subTest(changed=changed):
+                self.worker.reset_mock()
+                https.return_value.getresponse.side_effect = [
+                    issuer_reply(ROKID_PROFILE), issuer_reply(ROKID_PROFILE), issuer_reply(changed)
+                ]
+                session = self.open_session()
+                self.clock.advance(45)
+                self.worker.assert_called_once_with(verify_glasses, "Bearer " + self.device)
+                self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(200)
+                self.clock.advance(45)
+                self.assertFalse(self.resource.active)
+                self.assertIsNone(session._device_authorization)
+                self.post("send", session.token, {"text": "看"}).setResponseCode.assert_called_once_with(409)
 
     def test_check_timeout_cannot_reactivate_a_closed_session(self):
         session = self.open_session()

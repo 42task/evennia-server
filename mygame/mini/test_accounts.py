@@ -13,6 +13,8 @@ from evennia.utils.idmapper.models import flush_cache
 
 from mini.accounts import backfill_legacy_travelers, login_mini
 from mini.models import MiniPlayer
+from mini.rooms import glasses_room
+from mini.travelers import valid_traveler
 from server.conf.serversession import ServerSession
 from world.provision import provision
 
@@ -39,14 +41,63 @@ class TestMiniAccounts(TransactionTestCase):
         provision()
         self.next_id = 1000
 
-    def session(self):
+    def session(self, protocol="wechat-mini"):
         session = ServerSession()
-        session.init_session("wechat-mini", "192.0.2.1", self.handler)
+        session.init_session(protocol, "192.0.2.1", self.handler)
         self.next_id += 1
         session.sessid = self.next_id
         self.handler[session.sessid] = session
         self.addCleanup(self.handler.pop, session.sessid, None)
         return session
+
+    def test_glasses_traveler_is_applied_once_and_restored_with_progress(self):
+        selected = {"name": "沈听潮", "avatar": "plume", "identity": "引航员", "color": "月白"}
+        first = self.session("rokid-glasses")
+        login_mini(first, self.subject, traveler=selected)
+        player = first.puppet
+        snapshot = glasses_room(player)
+        self.assertEqual({key: snapshot[key] for key in selected}, selected)
+        self.assertIn("白羽，身穿月白色的衣服", player.db.desc)
+        self.handler.data_in(first, text=[["爬树"], {}])
+        player.db.health = 12
+        saved = (player.pk, player.db.desc)
+        self.handler.disconnect(first)
+        flush_cache()
+
+        other = {"name": "苏晚舟", "avatar": "hat", "identity": "绘图师", "color": "朱红"}
+        retry = self.session("rokid-glasses")
+        login_mini(retry, self.subject, traveler=other)
+        resumed = glasses_room(retry.puppet)
+        self.assertEqual({key: resumed[key] for key in selected}, selected)
+        self.assertEqual((retry.puppet.pk, retry.puppet.db.desc), saved)
+        self.assertEqual(resumed["hp"], 12)
+        self.assertIn("北边小路", resumed["actions"])
+        self.assertEqual(MiniPlayer.objects.count(), 1)
+
+    def test_traveler_collision_changes_only_the_new_name(self):
+        choice = {"name": "沈听潮", "avatar": "hood", "identity": "采药人", "color": "松绿"}
+        first, second = self.session("rokid-glasses"), self.session("rokid-glasses")
+        login_mini(first, self.subject, traveler=choice)
+        with patch("mini.accounts.random_name", return_value="林闻溪"):
+            login_mini(second, "b" * 64, traveler=choice)
+        self.assertEqual(first.puppet.key, "沈听潮")
+        snapshot = glasses_room(second.puppet)
+        self.assertEqual({key: snapshot[key] for key in choice}, {**choice, "name": "林闻溪"})
+        self.assertNotEqual(second.account.pk, first.account.pk)
+
+    def test_invalid_or_non_glasses_profile_never_provisions_an_account(self):
+        choice = {"name": "林知秋", "avatar": "hat", "identity": "守灯人", "color": "海蓝"}
+        self.assertTrue(valid_traveler(choice))
+        for invalid in ([], {}, {"name": choice["name"]}, {**choice, "level": 99},
+                        {**choice, "name": "林测试"}, {**choice, "name": "林知秋\n"},
+                        {**choice, "identity": "管理员"}, {**choice, "avatar": ["hat"]},
+                        {**choice, "color": "黑"}):
+            self.assertFalse(valid_traveler(invalid))
+            with self.assertRaises(PermissionDenied):
+                login_mini(self.session("rokid-glasses"), self.subject, traveler=invalid)
+        with self.assertRaises(PermissionDenied):
+            login_mini(self.session(), self.subject, traveler=choice)
+        self.assertFalse(MiniPlayer.objects.exists())
 
     def test_new_player_and_resume(self):
         first = self.session()

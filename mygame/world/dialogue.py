@@ -102,4 +102,7 @@ class DeepSeekDialogue:
         character.ndb.npc_history = histories
         safe_text = answer.translate(str.maketrans("|$\x1b", "｜＄ ")).strip("「」“”")
         action = "说" if character.location == self.location else "传音"
-        character.msg(f"|y{self.key}{action}|n“{safe_text}”", from_obj=self)
+        # The glasses pick a narrator from trusted message metadata. Names and
+        # quoted chat from another player never select the innkeeper's voice.
+        options = {"npc_voice": "keeper"} if self.remote_chat and self.key == "掌柜" else None
+        character.msg(f"|y{self.key}{action}|n“{safe_text}”", from_obj=self, options=options)

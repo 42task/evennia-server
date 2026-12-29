@@ -11,7 +11,7 @@ from evennia.accounts.models import AccountDB
 from evennia.comms.models import ChannelDB
 
 from mini.models import MiniPlayer
-from mini.travelers import random_appearance, random_name
+from mini.travelers import random_appearance, random_name, selected_appearance, valid_traveler
 from typeclasses.accounts import Account
 from typeclasses.characters import Character
 from world.tutorial.rooms import IntroRoom, WeatherRoom
@@ -38,17 +38,23 @@ def _new_account():
     return account
 
 
-def _assign_profile(account, character):
+def _assign_profile(account, character, traveler=None):
     """Apply the Chinese name after the factory's Latin normalization."""
-    for _ in range(32):
-        name = random_name()
+    for attempt in range(32):
+        # A collision only replaces the name. Keep the rest of the preview.
+        name = traveler["name"] if traveler and not attempt else random_name()
         if not character.validate_name(name, account=account):
             break
     else:
         # Never block an existing player's login. Retry on the next visit.
         return False
 
-    avatar, description = random_appearance()
+    if traveler:
+        avatar, description = traveler["avatar"], selected_appearance(traveler)
+        character.db.storm_identity = traveler["identity"]
+        character.db.storm_color = traveler["color"]
+    else:
+        avatar, description = random_appearance()
     character.key = name
     character.db.storm_avatar = avatar
     if character.db.desc and character.db.desc != character.default_description:
@@ -60,14 +66,14 @@ def _assign_profile(account, character):
     return True
 
 
-def _start_adventure(account):
+def _start_adventure(account, traveler=None):
     # Resolve the map by its stable aliases. Never depend on the world's dbrefs.
     (intro,) = search_object("tut#01", typeclass=IntroRoom)
     (cliff,) = search_object("tut#02", typeclass=WeatherRoom)
     character, errors = account.create_character(location=cliff, permissions=["Player"])
     if not character or errors:
         raise RuntimeError("Could not create a mini-program character.")
-    if not _assign_profile(account, character):
+    if not _assign_profile(account, character, traveler):
         raise RuntimeError("Could not find an available character name.")
     # Spawn after the prologue with the same initial state as IntroRoom.
     character.db.health = character.db.health_max = intro.db.char_health or 20
@@ -110,7 +116,7 @@ def backfill_legacy_travelers():
 
 
 @transaction.atomic
-def _resolve(subject, address):
+def _resolve(subject, address, traveler=None):
     # Serialize first use by subject *before* creating any Evennia objects.
     # An error anywhere in provisioning rolls the reservation back as well.
     link, created = MiniPlayer.objects.select_for_update().get_or_create(subject=subject)
@@ -130,7 +136,7 @@ def _resolve(subject, address):
     characters = account.characters.all()
     if not characters:
         # Also handles a player who deliberately deleted their only character.
-        character = _start_adventure(account)
+        character = _start_adventure(account, traveler)
     else:
         character = account.db._last_puppet
         if (
@@ -143,15 +149,17 @@ def _resolve(subject, address):
     return account, character
 
 
-def login_mini(session, subject):
+def login_mini(session, subject, traveler=None):
     """Log a new Portal-verified session in. Caller disconnects on any failure."""
     if (
         session.logged_in or session.account or not isinstance(subject, str)
         or not re.fullmatch("[0-9a-f]{64}", subject)
+        or (traveler is not None and
+            (session.protocol_key != "rokid-glasses" or not valid_traveler(traveler)))
         or Account.is_banned(ip=session.address)
     ):
         raise PermissionDenied
-    account, character = _resolve(subject, session.address)
+    account, character = _resolve(subject, session.address, traveler)
     # Wait for a durable binding before publishing a login or taking over an
     # earlier session. Evennia restores the puppet and its prelogout location.
     session.sessionhandler.login(session, account)

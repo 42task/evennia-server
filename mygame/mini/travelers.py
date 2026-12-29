@@ -34,6 +34,10 @@ _PORTRAITS = (
     ("braids", "两条长辫垂在肩头"),
     ("plume", "毡帽上斜插着一根白羽"),
 )
+_HEADS = dict(_PORTRAITS)
+_ROLES = ("引航员", "守灯人", "采药人", "绘图师", "信使", "寻宝客")
+_DYES = ("朱红", "橙金", "松绿", "湖青", "海蓝", "藤紫", "蔷薇", "月白")
+TRAVELER_FIELDS = frozenset(("name", "avatar", "identity", "color"))
 _CLOTHES = (
     "身穿靛青短褂", "披着墨绿斗篷", "穿着洗得发白的蓝布衫", "披一领旧蓑衣",
     "身穿月白长衫", "穿着棕色皮背心", "披着暗红披风", "穿一身黑色劲装",
@@ -48,6 +52,24 @@ _DETAILS = (
 
 def random_name():
     return choice(_SURNAMES) + choice(_GIVEN_NAMES)
+
+
+def valid_traveler(data):
+    """Only accept complete combinations from the glasses' local generator."""
+    if (not isinstance(data, dict) or data.keys() != TRAVELER_FIELDS
+            or not all(isinstance(value, str) for value in data.values())):
+        return False
+    name = data["name"]
+    return (
+        len(name) == 3 and name[0] in _SURNAMES and name[1:] in _GIVEN_NAMES
+        and data["avatar"] in _HEADS and data["identity"] in _ROLES and data["color"] in _DYES
+    )
+
+
+def selected_appearance(traveler):
+    """Compose the description here, never from user-supplied free text."""
+    head = _HEADS[traveler["avatar"]]
+    return f"{head}，身穿{traveler['color']}色的衣服。{choice(_DETAILS)}。"
 
 
 def random_appearance():

@@ -1,7 +1,8 @@
 """A native HTTPS long-polling protocol on Evennia's existing Portal.
 
 Only the Portal sees the platform bearer. Only the client and Portal see the
-short-lived play token. The Server receives a verified subject and plain text.
+short-lived play token. The Server receives a verified subject, optional
+traveler selection and plain text.
 """
 
 import json
@@ -18,6 +19,7 @@ from twisted.web.resource import Resource
 from twisted.web.server import NOT_DONE_YET
 
 from mini.rooms import allowed_glasses_command
+from mini.travelers import TRAVELER_FIELDS, valid_traveler
 from server.conf.mini_identity import LoginError, verify_glasses, verify_mini
 from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
 
@@ -42,11 +44,13 @@ def _cancel(call):
 class MiniSession(Session):
     """One bounded message queue per connected player. No client-chosen IDs."""
 
-    def __init__(self, resource, login, subject, device_authorization=None):
+    def __init__(self, resource, login, subject, device_authorization=None, traveler=None):
         address = login.getHeader("x-forwarded-for") or login.getClientAddress().host
         protocol = "rokid-glasses" if device_authorization else "wechat-mini"
         self.init_session(protocol, address, resource.handler)
         self.suid = subject
+        if device_authorization and traveler is not None:
+            self.server_data["traveler"] = traveler
         # Private Portal state only. Never put a bearer in SESSION_SYNC_ATTRS,
         # protocol_flags, server_data, the command stream or the message queue.
         self._device_authorization = device_authorization
@@ -73,6 +77,7 @@ class MiniSession(Session):
 
     def send_mini_ready(self, *args, **kwargs):
         if self.login and self.logged_in:
+            self.server_data.pop("traveler", None)
             self.refresh()
             if self._device_authorization:
                 self._check_timer = reactor.callLater(RECHECK_SECONDS, self._recheck)
@@ -167,7 +172,17 @@ class MiniSession(Session):
             line = parse_ansi(str(text), strip_ansi=True, mxp=False).strip()
             if line:
                 self.sequence += 1
-                self.messages.append({"id": self.sequence, "text": line[:8192]})
+                item = {"id": self.sequence, "text": line[:8192]}
+                options = kwargs.get("options")
+                if (self.protocol_key == "rokid-glasses" and isinstance(options, dict)
+                        and options.get("npc_voice") == "keeper"):
+                    dialogue = re.fullmatch(r"掌柜(?:说|传音)“(.+)”", line)
+                    if dialogue:
+                        # Keep the original desktop chat intact. One short
+                        # spoken line fits the two-row glasses display.
+                        answer = re.split(r"(?<=[。！？!?])", dialogue[1], maxsplit=1)[0].strip()
+                        item.update(text=answer if len(answer) <= 38 else answer[:37] + "…", speaker="keeper")
+                self.messages.append(item)
                 self.flush()
 
     send_prompt = send_text
@@ -258,8 +273,15 @@ class MiniResource(Resource):
         if len(body) > 4096:
             return _reply(request, 400)
         data = json.loads(body)
+        traveler = None
         fields = {b"poll": {"after"}, b"send": {"text"}, b"voice": {"roomKey"}}.get(action, set())
-        if not isinstance(data, dict) or set(data) != fields:
+        if action == b"glasses" and isinstance(data, dict) and data.keys() & TRAVELER_FIELDS:
+            # Older gateways reject all nonempty logins with 400. The glasses
+            # retry those without a selection, so signal bad selections separately.
+            if not valid_traveler(data):
+                return _reply(request, 422)
+            traveler = data
+        elif not isinstance(data, dict) or set(data) != fields:
             return _reply(request, 400)
         if action in (b"login", b"glasses"):
             # Keep capacity available for normal website and game services.
@@ -269,7 +291,7 @@ class MiniResource(Resource):
             self.verifying += 1
             glasses = action == b"glasses"
             worker = threads.deferToThread(verify_glasses if glasses else verify_mini, auth)
-            worker.addBoth(self._verified, request, auth if glasses else None)
+            worker.addBoth(self._verified, request, auth if glasses else None, traveler)
             return
         session = self.active.get(auth[7:])
         if not session or not session.logged_in or session.login:
@@ -287,7 +309,7 @@ class MiniResource(Resource):
             return session.poll(request, data["after"])
         session.command(request, data["text"])
 
-    def _verified(self, result, request, device_authorization):
+    def _verified(self, result, request, device_authorization, traveler):
         self.verifying -= 1
         if request.finished or request._disconnected:
             return
@@ -295,6 +317,6 @@ class MiniResource(Resource):
             status = result.value.status if result.check(LoginError) else 503
             return _reply(request, status)
         try:
-            MiniSession(self, request, result, device_authorization)
+            MiniSession(self, request, result, device_authorization, traveler)
         except Exception:
             _reply(request, 503)

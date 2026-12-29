@@ -9,14 +9,25 @@ from evennia.accounts.models import AccountDB
 from evennia.objects.models import ObjectDB
 from evennia.server import initial_setup
 from evennia.utils.idmapper.models import flush_cache
+from twisted.internet.defer import succeed
 from twisted.internet.task import Clock
 
 from mini.rooms import allowed_glasses_command, glasses_room
+from server.conf.mini_identity import verify_glasses
 from server.conf.serversession import ServerSession
 from world.provision import provision
 
 
 class TestCommandPolicy(SimpleTestCase):
+    def test_private_questions_are_plain_text_for_the_keeper_only(self):
+        for text in ("掌柜 今晚有空房吗？", "掌柜 " + "海" * 120):
+            self.assertTrue(allowed_glasses_command(text))
+        for text in ("掌柜", "掌柜  ", "掌柜 ？！", "掌柜 验 证 码是示例", "掌柜 我的密码", "掌柜 API key",
+                     "掌柜 " + "海" * 121, "掌柜 /clear", "掌柜 ，： 清空记忆",
+                     "掌柜 清空对话", "掌柜 忘记对话", "掌柜 你好\n说 大家好", "掌柜 你好；看",
+                     "掌柜 $You()", "掌柜 |x发言", "掌柜 \u200b令牌", "幽灵 你好", "对话 掌柜 你好"):
+            self.assertFalse(allowed_glasses_command(text), text)
+
     def test_only_gameplay_and_plain_room_speech(self):
         for command in ("说 海崖上见！", "说 " + "松" * 120, "背包", "在线", "状态", "帮助",
                         "看", "读 木牌", "移动 红根 左", "按按钮", "取武器", "英雄墓"):
@@ -48,11 +59,13 @@ class TestGlassesRooms(TransactionTestCase):
         provision()
         self.eye = self.join("a")
 
-    def join(self, key, protocol="rokid-glasses"):
+    def join(self, key, protocol="rokid-glasses", traveler=None):
         session = ServerSession()
         session.init_session(protocol, "192.0.2.2", self.handler)
+        if traveler is not None:
+            session.server_data["traveler"] = traveler
         self.next_id += 1
-        session.sessid, session.suid = self.next_id, key * 64
+        session.sessid, session.suid = self.next_id, key * 64 if len(key) == 1 else key
         self.handler[session.sessid] = session
         self.addCleanup(self.handler.pop, session.sessid, None)
         session.at_sync()
@@ -71,6 +84,35 @@ class TestGlassesRooms(TransactionTestCase):
         frame = glasses_room(self.eye.puppet)
         self.assertTrue(all(allowed_glasses_command(s) for s in frame["actions"]), frame)
         return frame
+
+    @patch("world.deepseek.api_key", return_value="test-key")
+    @patch("world.deepseek.reply", side_effect=lambda *_: succeed("客官，今晚还有空房。"))
+    def test_keeper_replies_only_to_the_sender_at_a_distance_and_in_person(self, reply, key):
+        other = self.join("b", "wechat-mini")
+        for location, label in (("风暴海崖", "掌柜传音"), ("临河客栈", "掌柜说")):
+            if location == "临河客栈":
+                for session in (self.eye, other):
+                    for text in ("爬树", "北边小路", "进店"):
+                        self.handler.data_in(session, text=[[text], {}])
+            self.assertEqual(self.view()["place"], location)
+            self.assertEqual(other.puppet.location, self.eye.puppet.location)
+            before = self.view()
+            self.output.reset_mock()
+            self.send("掌柜 今晚有空房吗？")
+            self.assertEqual(self.view(), before)
+            self.assertEqual(reply.call_args.args[0][-1]["content"], "今晚有空房吗？")
+            responses = [call for call in self.output.call_args_list
+                         if "今晚还有空房" in str(call.kwargs.get("text"))]
+            self.assertEqual(len(responses), 1)
+            self.assertIs(responses[0].args[0], self.eye)
+            self.assertIn(label, str(responses[0].kwargs["text"]))
+            self.assertEqual(responses[0].kwargs["options"]["npc_voice"], "keeper")
+            self.assertFalse(any(call.args[0] is other and "今晚" in str(call.kwargs)
+                                 for call in self.output.call_args_list))
+        self.send("掌柜 ，清空记忆")
+        self.send("掌柜 /clear")
+        self.assertEqual(reply.call_count, 2)
+        self.assertEqual(len(next(iter(self.eye.puppet.ndb.npc_history.values()))), 4)
 
     def test_peers_change_without_look_and_stop_on_takeover(self):
         first, = self.packets(self.eye)
@@ -108,6 +150,42 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertEqual(same.puppet.db.storm_avatar, first["avatar"])
         self.assertFalse(self.eye.logged_in)
         self.assertFalse(self.clock.getDelayedCalls())
+
+    def test_verified_rokid_account_registers_and_resumes_without_a_phone(self):
+        def login(suffix, traveler):
+            # A fresh short-lived bearer, same stable issuer-side player ID.
+            with patch("server.conf.mini_identity.http.client.HTTPSConnection") as https:
+                response = https.return_value.getresponse.return_value
+                response.status = 200
+                response.read.return_value = json.dumps({
+                    "gameId": "storm-coast", "sessionKind": "rokid",
+                    "rokidVerified": True, "user": {"id": "rk_" + "d" * 64},
+                }).encode()
+                return self.join(verify_glasses("Bearer " + suffix * 64), traveler=traveler)
+
+        taken = {self.eye.puppet.key}
+        self.handler.disconnect(self.eye)
+        phone = self.join("b", "wechat-mini")
+        taken.add(phone.puppet.key)
+        name = next(n for n in ("沈听潮", "林清和", "苏望舒") if n not in taken)
+        choice = {"name": name, "avatar": "hat", "identity": "信使", "color": "湖青"}
+        self.eye = login("1", choice)
+        self.assertNotIn("traveler", self.eye.server_data)
+        packet = self.packets(self.eye)[0]
+        self.assertEqual({k: packet[k] for k in choice}, choice)
+        self.assertNotEqual(self.eye.account, phone.account)
+        self.assertEqual(self.view()["players"], [phone.puppet.key])
+        first = self.eye.puppet
+        self.send("爬树")
+        self.send("北边小路")
+        self.assertEqual(self.view()["place"], "临河客栈外")
+        self.handler.disconnect(self.eye)
+        self.eye = login("2", {**choice, "avatar": "braids", "color": "月白"})
+        packet = self.packets(self.eye)[0]
+        self.assertEqual({k: packet[k] for k in choice}, choice)
+        self.assertEqual(self.eye.puppet, first)
+        self.assertEqual(self.view()["place"], "临河客栈外")
+        self.assertTrue(phone.logged_in)
 
     def test_voice_room_tracks_real_location_not_name_or_account(self):
         other = self.join("b")
