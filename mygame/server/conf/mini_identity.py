@@ -1,8 +1,10 @@
-"""Resolve verified WeChat and standalone Rokid identities for Storm Coast."""
+"""Resolve verified platform identities and isolated device guests."""
 
 import http.client
 import json
 import re
+import secrets
+import unicodedata
 
 from django.utils.crypto import salted_hmac
 
@@ -10,6 +12,33 @@ from django.utils.crypto import salted_hmac
 class LoginError(Exception):
     def __init__(self, status):
         self.status = status
+
+
+def device_digest(device):
+    """Match the glasses' navigator.id validation. This is not proof of identity."""
+    if (not isinstance(device, str) or not 1 <= len(device) <= 255
+            or any(c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Cs") for c in device)
+            or len(device.encode("utf-16-le")) > 510):
+        raise LoginError(400)
+    return salted_hmac("g.4mr.cn:storm-coast:hardware:v1", device, algorithm="sha256").hexdigest()
+
+
+def guest_identity(device, authorization):
+    """A fresh install gets a new save even if someone else claimed this ID."""
+    if authorization is None:
+        nonce = secrets.token_hex(16)
+    else:
+        if not re.fullmatch(r"Bearer [0-9a-f]{64}", authorization):
+            raise LoginError(401)
+        nonce = authorization[7:39]
+    tag = salted_hmac("g.4mr.cn:storm-coast:guest-token:v1", device + ":" + nonce,
+                      algorithm="sha256").hexdigest()[:32]
+    token = nonce + tag
+    if authorization is not None and not secrets.compare_digest(authorization[7:], token):
+        raise LoginError(401)
+    subject = salted_hmac("g.4mr.cn:storm-coast:guest:v1", device + ":" + token,
+                          algorithm="sha256").hexdigest()
+    return subject, token
 
 
 def _profile(client, endpoint, authorization):
@@ -57,7 +86,7 @@ def verify_mini(authorization):
         client.close()
 
 
-def verify_glasses(authorization):
+def verify_glasses(authorization, *, with_kind=False):
     """Accept only the issuer's game-specific, mutually exclusive session types."""
     client = http.client.HTTPSConnection("g.4mr.cn", timeout=4)
     try:
@@ -73,13 +102,15 @@ def verify_glasses(authorization):
                     or set(user) != {"id"} or not isinstance(user["id"], str)
                     or not re.fullmatch(r"rk_[0-9a-f]{64}", user["id"])):
                 raise LoginError(403)
-            return salted_hmac(
+            subject = salted_hmac(
                 "g.4mr.cn:storm-coast:rokid:v1", user["id"], algorithm="sha256"
             ).hexdigest()
-        if (info.get("sessionKind") != "device" or "rokidVerified" in info
-                or "rokidVerified" in user
-                or info.get("signed") is not True or info.get("deviceBound") is not True):
-            raise LoginError(403)
-        return _subject(user)
+        else:
+            if (info.get("sessionKind") != "device" or "rokidVerified" in info
+                    or "rokidVerified" in user
+                    or info.get("signed") is not True or info.get("deviceBound") is not True):
+                raise LoginError(403)
+            subject = _subject(user)
+        return (info["sessionKind"], subject) if with_kind else subject
     finally:
         client.close()

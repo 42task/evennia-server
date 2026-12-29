@@ -12,7 +12,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         authorization = self.headers.get("Authorization")
         if self.path == "/api/v1/games/storm-coast/me":
-            # Sixteen disposable devices. Device 1 shares mini player 11.
+            # Device 1 shares mini player 11. Device 15 is standalone Rokid.
+            if authorization == f"Bearer {15:064x}":
+                self.respond({
+                    "sessionKind": "rokid", "gameId": "storm-coast",
+                    "rokidVerified": True, "user": {"id": "rk_" + "a1" * 32},
+                })
+                return
             for index in range(1, 17):
                 if authorization == f"Bearer {index:064x}":
                     self.respond({

@@ -1,8 +1,8 @@
 """A native HTTPS long-polling protocol on Evennia's existing Portal.
 
-Only the Portal sees the platform bearer. Only the client and Portal see the
-short-lived play token. The Server receives a verified subject, optional
-traveler selection and plain text.
+Only the client and Portal see credentials and play tokens. The Server
+receives a namespaced subject, optional identity digests and traveler
+selection, and plain text.
 """
 
 import http.client
@@ -11,18 +11,21 @@ import re
 import secrets
 from collections import deque
 from os import environ
-from time import monotonic
+from time import monotonic, time
 
 from evennia.server.session import Session
 from evennia.utils.ansi import parse_ansi
 from twisted.internet import reactor, threads
 from twisted.internet.defer import DeferredSemaphore
+from twisted.python.failure import Failure
 from twisted.web.resource import Resource
 from twisted.web.server import NOT_DONE_YET
 
 from mini.rooms import allowed_glasses_command
 from mini.travelers import TRAVELER_FIELDS, valid_traveler
-from server.conf.mini_identity import LoginError, verify_glasses, verify_mini
+from server.conf.mini_identity import (
+    LoginError, device_digest, guest_identity, verify_glasses, verify_mini,
+)
 from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
 
 
@@ -30,6 +33,38 @@ ROOM_LIMIT = 16 * 1024
 RECHECK_SECONDS = 45
 SPEECH_WORKERS = 4
 SPEECH_DEADLINE = 2
+
+
+class GuestLimit:
+    """Bound admissions in the Portal reactor, independent of verified players."""
+    def __init__(self, per_minute, daily):
+        self.per_minute = per_minute
+        self.daily = daily
+        self.recent = deque()
+        self.day = self.used = 0
+
+    def take(self, address):
+        now, day = monotonic(), int(time() // 86400)
+        if day != self.day:
+            self.day, self.used = day, 0
+        while self.recent and self.recent[0][0] <= now - 60:
+            self.recent.popleft()
+        if self.used >= self.daily or sum(ip == address for _, ip in self.recent) >= self.per_minute:
+            return False
+        self.recent.append((now, address))
+        self.used += 1
+        return True
+
+
+def _address(request):
+    return request.getHeader("x-forwarded-for") or request.getClientAddress().host
+
+
+def _unique(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError
+    return data
 
 
 def _prepare_speech(subject, mode, actions):
@@ -68,16 +103,20 @@ def _cancel(call):
 class MiniSession(Session):
     """One bounded message queue per connected player. No client-chosen IDs."""
 
-    def __init__(self, resource, login, subject, device_authorization=None, traveler=None):
-        address = login.getHeader("x-forwarded-for") or login.getClientAddress().host
-        protocol = "rokid-glasses" if device_authorization else "wechat-mini"
-        self.init_session(protocol, address, resource.handler)
+    def __init__(self, resource, login, subject, device_authorization=None, traveler=None,
+                 *, identity=None, guest_token=None):
+        self._guest = guest_token is not None
+        protocol = "rokid-glasses" if device_authorization or self._guest else "wechat-mini"
+        self.init_session(protocol, _address(login), resource.handler)
         self.suid = subject
-        if device_authorization and traveler is not None:
+        if identity is not None:
+            self.server_data["identity"] = identity
+        if protocol == "rokid-glasses" and traveler is not None:
             self.server_data["traveler"] = traveler
         # Private Portal state only. Never put a bearer in SESSION_SYNC_ATTRS,
         # protocol_flags, server_data, the command stream or the message queue.
         self._device_authorization = device_authorization
+        self._guest_token = guest_token
         self._check_timer = None
         self._voice_room = self._voice_uid = None
         self._voice_requests = deque()
@@ -104,11 +143,15 @@ class MiniSession(Session):
     def send_mini_ready(self, *args, **kwargs):
         if self.login and self.logged_in:
             self.server_data.pop("traveler", None)
+            self.server_data.pop("identity", None)
             self.refresh()
             if self._device_authorization:
                 self._check_timer = reactor.callLater(RECHECK_SECONDS, self._recheck)
             request, self.login = self.login, None
-            _reply(request, 200, {"token": self.token})
+            payload = {"token": self.token}
+            if self._guest:
+                payload["deviceToken"], self._guest_token = self._guest_token, None
+            _reply(request, 200, payload)
 
     def _recheck(self):
         # A slow or unavailable issuer must not keep a revoked session alive.
@@ -143,6 +186,7 @@ class MiniSession(Session):
         _cancel(self.expiry)
         _cancel(self._check_timer)
         self._device_authorization = None
+        self._guest_token = None
         self._voice_room = self._voice_uid = None
         self._speech_actions = None
         self._finish_speech(409)
@@ -182,6 +226,8 @@ class MiniSession(Session):
             return _reply(request, 400)
         text = text.strip()
         if self.protocol_key == "rokid-glasses" and not allowed_glasses_command(text):
+            return _reply(request, 403)
+        if self._guest and text.startswith("掌柜 "):
             return _reply(request, 403)
         now = monotonic()
         while self.sent and self.sent[0] < now - 1:
@@ -270,7 +316,7 @@ class MiniSession(Session):
         _reply(request, 200, grant)
 
     def speech(self, request, mode):
-        if self.protocol_key != "rokid-glasses" or not self._device_authorization:
+        if self.protocol_key != "rokid-glasses" or not (self._device_authorization or self._guest):
             return _reply(request, 403)
         if mode not in ("world", "control"):
             return _reply(request, 400)
@@ -285,6 +331,10 @@ class MiniSession(Session):
             self._speech_requests.popleft()
         workers = self.resource.speech_workers
         if self in workers or len(self._speech_requests) >= 12 or len(workers) >= SPEECH_WORKERS:
+            return _reply(request, 429)
+        # Count attempts before dispatch. Never let guest traffic fill the pool.
+        if self._guest and (any(s._guest for s in workers)
+                            or not self.resource.guest_speech.take(self.address)):
             return _reply(request, 429)
         self._speech_requests.append(now)
         worker = threads.deferToThread(_prepare_speech, self.suid, mode, actions)
@@ -305,7 +355,7 @@ class MiniSession(Session):
         if self._speech_request is None:
             return
         if (self.resource.active.get(self.token) is not self or not self.logged_in
-                or not self._device_authorization or self.suid != subject
+                or not (self._device_authorization or self._guest) or self.suid != subject
                 or monotonic() - self.started >= 3600
                 or (mode == "world" and self._speech_actions != actions)):
             return self._finish_speech(409)
@@ -333,6 +383,8 @@ class MiniResource(Resource):
         super().__init__()
         self.handler = handler
         self.active = {}
+        self.guest_creations = GuestLimit(3, 100)
+        self.guest_speech = GuestLimit(8, 60)
         self.speech_workers = set()
         self.verifying = 0
         self.rechecks = DeferredSemaphore(4)
@@ -342,6 +394,8 @@ class MiniResource(Resource):
         request.setHeader(b"Cache-Control", b"no-store")
         try:
             self._handle(request)
+        except LoginError as exc:
+            _reply(request, exc.status)
         except (ValueError, RecursionError):
             _reply(request, 400)
         except Exception:
@@ -349,37 +403,48 @@ class MiniResource(Resource):
         return NOT_DONE_YET
 
     def _handle(self, request):
-        auth = request.getHeader("authorization") or ""
-        if not re.fullmatch(r"Bearer [a-f0-9]{64}", auth):
+        auth = request.getHeader("authorization")
+        first_guest = request.postpath == [b"guest"] and auth is None
+        if not first_guest and not re.fullmatch(r"Bearer [a-f0-9]{64}", auth or ""):
             return _reply(request, 401)
-        if request.postpath not in ([b"login"], [b"glasses"], [b"poll"], [b"send"],
+        if request.postpath not in ([b"login"], [b"glasses"], [b"guest"], [b"poll"], [b"send"],
                                     [b"voice"], [b"speech"], [b"close"]):
             return _reply(request, 404)
         action = request.postpath[0]
         body = request.content.read(4097)
         if len(body) > 4096:
             return _reply(request, 400)
-        data = json.loads(body)
+        data = json.loads(body, object_pairs_hook=_unique)
+        if not isinstance(data, dict):
+            return _reply(request, 400)
+        device = ""
+        if action == b"guest" or (action == b"glasses" and "agentDeviceId" in data):
+            device = device_digest(data.pop("agentDeviceId", None))
         traveler = None
         fields = {b"poll": {"after"}, b"send": {"text"}, b"voice": {"roomKey"},
                   b"speech": {"mode"}}.get(action, set())
-        if action == b"glasses" and isinstance(data, dict) and data.keys() & TRAVELER_FIELDS:
+        if action in (b"glasses", b"guest") and data.keys() & TRAVELER_FIELDS:
             # Older gateways reject all nonempty logins with 400. The glasses
             # retry those without a selection, so signal bad selections separately.
             if not valid_traveler(data):
                 return _reply(request, 422)
             traveler = data
-        elif not isinstance(data, dict) or set(data) != fields:
+        elif set(data) != fields:
             return _reply(request, 400)
-        if action in (b"login", b"glasses"):
+        if action in (b"login", b"glasses", b"guest"):
             # Keep capacity available for normal website and game services.
             pending = self.verifying + sum(s.login is not None for s in self.active.values())
             if self.verifying >= 6 or pending >= 8 or len(self.active) + self.verifying >= 128:
                 return _reply(request, 503)
+            if action == b"guest":
+                return self._guest_login(request, device, auth, traveler)
             self.verifying += 1
             glasses = action == b"glasses"
-            worker = threads.deferToThread(verify_glasses if glasses else verify_mini, auth)
-            worker.addBoth(self._verified, request, auth if glasses else None, traveler)
+            if device:
+                worker = threads.deferToThread(verify_glasses, auth, with_kind=True)
+            else:
+                worker = threads.deferToThread(verify_glasses if glasses else verify_mini, auth)
+            worker.addBoth(self._verified, request, auth if glasses else None, traveler, device)
             return
         session = self.active.get(auth[7:])
         if not session or not session.logged_in or session.login:
@@ -399,14 +464,35 @@ class MiniResource(Resource):
             return session.poll(request, data["after"])
         session.command(request, data["text"])
 
-    def _verified(self, result, request, device_authorization, traveler):
+    def _guest_login(self, request, device, auth, traveler):
+        if request.finished or request._disconnected:
+            return
+        subject, token = guest_identity(device, auth)
+        address = _address(request)
+        guests = [s for s in self.active.values() if s._guest]
+        if (len(guests) >= 12 or sum(s.address == address for s in guests) >= 8
+                or sum(s.login is not None for s in guests) >= 3
+                or (auth is None and not self.guest_creations.take(address))):
+            return _reply(request, 429)
+        identity = {"kind": "guest", "device": device, "account": ""}
+        MiniSession(self, request, subject, traveler=traveler, identity=identity, guest_token=token)
+
+    def _verified(self, result, request, device_authorization, traveler, device):
         self.verifying -= 1
         if request.finished or request._disconnected:
             return
-        if not isinstance(result, str):
+        if isinstance(result, Failure):
             status = result.value.status if result.check(LoginError) else 503
             return _reply(request, status)
+        identity = None
+        if device:
+            if not isinstance(result, tuple) or len(result) != 2 or result[0] not in ("rokid", "device"):
+                return _reply(request, 503)
+            kind, result = result
+            identity = {"kind": kind, "device": device, "account": result}
+        if not isinstance(result, str) or not re.fullmatch("[0-9a-f]{64}", result):
+            return _reply(request, 503)
         try:
-            MiniSession(self, request, result, device_authorization, traveler)
+            MiniSession(self, request, result, device_authorization, traveler, identity=identity)
         except Exception:
             _reply(request, 503)

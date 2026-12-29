@@ -12,7 +12,7 @@ from evennia.server.models import ServerConfig
 from evennia.utils.idmapper.models import flush_cache
 
 from mini.accounts import backfill_legacy_travelers, login_mini
-from mini.models import MiniPlayer
+from mini.models import GlassesIdentity, MiniPlayer
 from mini.rooms import glasses_room
 from mini.travelers import valid_traveler
 from server.conf.serversession import ServerSession
@@ -49,6 +49,36 @@ class TestMiniAccounts(TransactionTestCase):
         self.handler[session.sessid] = session
         self.addCleanup(self.handler.pop, session.sessid, None)
         return session
+
+    def test_shared_headset_cannot_link_guests_to_a_verified_rokid_save(self):
+        def enter(kind, subject, device):
+            session = self.session("rokid-glasses")
+            session.server_data["identity"] = {
+                "kind": kind, "device": device, "account": "" if kind == "guest" else subject,
+            }
+            login_mini(session, subject)
+            self.assertNotIn("identity", session.server_data)
+            character = session.puppet.pk
+            self.handler.disconnect(session)
+            return character
+
+        guest = enter("guest", "1" * 64, "d" * 64)
+        verified = enter("rokid", "2" * 64, "d" * 64)
+        self.assertNotEqual(guest, verified)
+        self.assertEqual(GlassesIdentity.objects.filter(navigator_hash="d" * 64).count(), 2)
+        self.assertEqual(GlassesIdentity.objects.get(kind="guest").rokid_hash, "")
+        self.assertEqual(GlassesIdentity.objects.get(kind="rokid").rokid_hash, "2" * 64)
+        self.assertEqual(enter("rokid", "2" * 64, "e" * 64), verified)
+        self.assertEqual(enter("guest", "1" * 64, "d" * 64), guest)
+        self.assertEqual(GlassesIdentity.objects.get(kind="rokid").navigator_hash, "e" * 64)
+
+    def test_cannot_persist_an_unverified_rokid_alias(self):
+        session = self.session("rokid-glasses")
+        session.server_data["identity"] = {"kind": "guest", "device": "d" * 64, "account": self.subject}
+        with self.assertRaises(PermissionDenied):
+            login_mini(session, self.subject)
+        self.assertFalse(MiniPlayer.objects.exists())
+        self.assertFalse(GlassesIdentity.objects.exists())
 
     def test_glasses_traveler_is_applied_once_and_restored_with_progress(self):
         selected = {"name": "沈听潮", "avatar": "plume", "identity": "引航员", "color": "月白"}

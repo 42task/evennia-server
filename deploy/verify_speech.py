@@ -1,4 +1,4 @@
-"""Verify the public speech routes on the disposable ci-smoke.sh stack only.
+"""Verify guest identities and speech on the disposable ci-smoke.sh stack only.
 
     python deploy/verify_speech.py "$origin" --disposable-game "$game"
 
@@ -7,13 +7,15 @@ and set STORM_SPEECH=1. This script never needs a real recording or API key.
 """
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import http.client
 from io import BytesIO
 import json
 from pathlib import Path
 import re
+import secrets
 import subprocess
+import time
 import wave
 
 from websockets.exceptions import WebSocketException
@@ -24,6 +26,7 @@ from verify_glasses import Player, gather_glasses, local_port, post
 
 PROVIDER = "/opt/evennia/deploy/speech/provider.py"
 TURN = "/mud/speech/turn"
+GUEST = "/mud/mini/guest"
 
 
 def check(condition, message):
@@ -64,17 +67,125 @@ def test_clip():
 
 
 def request(port, path, body, statuses, headers=None):
-    # No proxies, redirects or retries. Do not print headers, tickets or bodies.
-    client = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    # As in verify_glasses.post, retry only explicit login throttling. Never
+    # replay audio, follow redirects or print headers, tickets or bodies.
+    for attempt in range(6):
+        client = http.client.HTTPConnection("127.0.0.1", port, timeout=24 if path == GUEST else 10)
+        try:
+            client.request("POST", path, body, headers or {"Content-Type": "application/json"})
+            response = client.getresponse()
+            if path != GUEST or response.status != 429 or attempt == 5:
+                check(response.status in statuses, f"{path} 预期 {statuses}，实际 HTTP {response.status}")
+                if response.status == 200:
+                    check("no-store" in response.getheader("Cache-Control", ""), "登录与语音结果不应缓存")
+                    return json.loads(response.read(4096))
+                return
+        finally:
+            client.close()
+        time.sleep(2.1)
+
+
+def guest(port, device, credential=None, expected=200, **traveler):
+    headers = {"Content-Type": "application/json"}
+    if credential is not None:
+        headers["Authorization"] = "Bearer " + credential
+    body = json.dumps({"agentDeviceId": device, **traveler})
+    data = request(port, GUEST, body, (expected,), headers)
+    if expected == 200:
+        check(set(data) == {"token", "deviceToken"}
+              and all(re.fullmatch("[a-f0-9]{64}", value) for value in data.values())
+              and data["token"] not in (data["deviceToken"], credential), "游客游戏与续玩凭据未分离")
+    return data
+
+
+@contextmanager
+def game_room(port, token):
+    # Wait for a real Server snapshot, even when the welcome text arrives first.
     try:
-        client.request("POST", path, body, headers or {"Content-Type": "application/json"})
-        response = client.getresponse()
-        check(response.status in statuses, f"{path} 预期 {statuses}，实际 HTTP {response.status}")
-        if response.status == 200:
-            check("no-store" in response.getheader("Cache-Control", ""), "语音结果不应缓存")
-            return json.loads(response.read(4096))
+        after = 0
+        deadline = time.monotonic() + 16
+        while time.monotonic() < deadline:
+            for item in post(port, "poll", token, after=after)["messages"]:
+                after = item["id"]
+                if "room" in item:
+                    yield item["room"]
+                    return
+        raise RuntimeError("眼镜会话未收到房间快照")
     finally:
-        client.close()
+        post(port, "close", token)
+
+
+def verify_guests(port, eye, phone, device, other):
+    traveler = {"name": "沈听潮", "avatar": "plume", "identity": "引航员", "color": "月白"}
+    phone.hear("的身份进入了世界", "微信角色名称")
+    welcome = re.search(r"你以(.+?)的身份进入了世界", "\n".join(phone.text))
+    check(welcome, "未收到微信角色名称")
+    # The same verified Rokid subject can switch devices without changing roles.
+    for navigator in (other, device):
+        login = post(port, "glasses", f"{15:064x}", agentDeviceId=navigator)
+        check(set(login) == {"token"}, "Rokid 登录响应不应含游客凭据")
+        with game_room(port, login["token"]) as room:
+            if navigator == other:
+                rokid = room["name"]
+            else:
+                check(room["name"] == rokid, "切换设备改变了 Rokid 角色")
+
+    first = guest(port, device, **traveler)
+    token, credential = first["token"], first["deviceToken"]
+    with game_room(port, token) as room:
+        # The server may choose a different name if a fixture already took it.
+        name = room["name"]
+        check(all(room.get(k) == traveler[k] for k in ("avatar", "identity", "color")), "游客旅人选择丢失")
+        guest(port, other, credential, expected=401)
+        guest(port, device, token, expected=401)
+        post(port, "poll", credential, expected=409, after=0)
+        post(port, "send", token, expected=403, text="掌柜 你好")
+        second = guest(port, device)
+        check(second["deviceToken"] != credential, "仅凭设备编号取回了原游客凭据")
+        with game_room(port, second["token"]) as fresh:
+            check(len({name, fresh["name"], rokid, eye.room["name"], welcome[1]}) == 5,
+                  "游客、微信或 Rokid 角色身份发生重叠")
+            # The original guest must still be live, and the channel must be
+            # valid in this room so the denial tests the actual guest policy.
+            check(room["voiceRoom"] == eye.room["voiceRoom"], "游客未进入测试角色所在的海崖")
+            post(port, "voice", token, expected=403, roomKey=room["voiceRoom"])
+            grant = post(port, "speech", token, mode="world")
+            check(set(grant) == {"token"} and re.fullmatch("[a-f0-9]{64}", grant["token"])
+                  and grant["token"] not in (token, credential), "游客未取得独立的私人识别票据")
+    for original, expected_name in ((first, name), (second, fresh["name"])):
+        resumed = guest(port, device, original["deviceToken"])
+        check(resumed["token"] != original["token"], "续玩复用了已关闭的游戏凭据")
+        with game_room(port, resumed["token"]) as room:
+            check(room["name"] == expected_name, "同设备的游客未能独立续玩原角色")
+
+
+def verify_identities(game, device, other):
+    # Read only the disposable stack's synthetic device rows. No account IDs,
+    # credentials or hashes need to leave the container.
+    probe = """
+import re, sys
+import django, evennia
+django.setup()
+evennia._init()
+from mini.models import GlassesIdentity
+from server.conf.mini_identity import device_digest
+
+current, previous = map(device_digest, sys.argv[1:])
+rows = list(GlassesIdentity.objects.filter(navigator_hash__in=[current, previous]))
+guests = [row for row in rows if row.kind == "guest" and row.rokid_hash == ""]
+verified = [row for row in rows if row.kind == "rokid" and row.rokid_hash == row.player_id
+            and re.fullmatch("[a-f0-9]{64}", row.rokid_hash)]
+print(bool(
+    re.fullmatch("[a-f0-9]{64}", current) and current != previous
+    and len(guests) == 2 and len(verified) == 1
+    and len(rows) == len({row.player_id for row in rows}) == 3
+    and all(row.navigator_hash == current for row in rows)
+))
+"""
+    result = subprocess.check_output(
+        ["docker", "exec", game, "python", "-c", probe, device, other], timeout=45, text=True,
+    )
+    check(result.strip().splitlines()[-1:] == ["True"], "眼镜设备与账号身份记录不符")
 
 
 def verify_stream(port, audio, spent, fresh):
@@ -101,7 +212,7 @@ def verify_stream(port, audio, spent, fresh):
                    "流式最终转写或行动建议有误")
 
 
-def verify(port):
+def verify(port, game):
     for path in ("/prepare", "/mud/speech/prepare", "/mud/mini/prepare"):
         request(port, path, b"{}", (404,))
     request(port, "/mud/speech/agent/completions", b"{}", (401,),
@@ -116,6 +227,8 @@ def verify(port):
             "Authorization": "Bearer " + ticket,
         })
 
+    device = "ci-headset-" + secrets.token_hex(8)
+    other = device + "-other"
     with ExitStack() as stack:
         # Device 14 is outside verify_glasses' group and the mini player's identity.
         eye = Player(port, 14)
@@ -148,9 +261,12 @@ def verify(port):
         eye.text.clear()
         eye.send("状态")
         eye.hear("生命", "语音请求后仍可正常执行游戏指令")
+        verify_guests(port, eye, phone, device, other)
         session = eye.token
         eye.close()
         post(port, "speech", session, expected=409, mode="control")
+    verify_identities(game, device, other)
+    print("同设备两名游客独立续玩，与微信和 Rokid 身份隔离，允许私人识别，拒绝多人语音。", flush=True)
     print("离线语音通过，松手前收到临时字幕，松手后定稿，WAV 与流式票据均不可重放。", flush=True)
 
 
@@ -162,7 +278,7 @@ if __name__ == "__main__":
     try:
         port = local_port(args.url)
         check_stack(args.disposable_game, port)
-        verify(port)
+        verify(port, args.disposable_game)
     except RuntimeError as exc:
         raise SystemExit(f"语音验证失败，{exc}") from None
     except (OSError, http.client.HTTPException, WebSocketException, subprocess.SubprocessError,

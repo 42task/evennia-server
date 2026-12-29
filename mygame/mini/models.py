@@ -11,3 +11,14 @@ class MiniPlayer(models.Model):
     account = models.OneToOneField(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="+"
     )
+
+
+class GlassesIdentity(models.Model):
+    """Last glasses login for a player. Device hints never confer ownership."""
+
+    player = models.OneToOneField(MiniPlayer, primary_key=True, on_delete=models.CASCADE)
+    kind = models.CharField(max_length=8)
+    # One shared headset may have several independent players. Neither value
+    # is a raw hardware ID, a Rokid account ID or a reusable credential.
+    navigator_hash = models.CharField(max_length=64, db_index=True)
+    rokid_hash = models.CharField(max_length=64, blank=True)

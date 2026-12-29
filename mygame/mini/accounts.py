@@ -10,7 +10,7 @@ from evennia import create_account, search_object
 from evennia.accounts.models import AccountDB
 from evennia.comms.models import ChannelDB
 
-from mini.models import MiniPlayer
+from mini.models import GlassesIdentity, MiniPlayer
 from mini.travelers import random_appearance, random_name, selected_appearance, valid_traveler
 from typeclasses.accounts import Account
 from typeclasses.characters import Character
@@ -115,8 +115,25 @@ def backfill_legacy_travelers():
     return updated
 
 
+def _record_glasses_identity(link, identity):
+    """Only accept Portal metadata matching the already resolved player."""
+    if (not isinstance(identity, dict) or identity.keys() != {"kind", "device", "account"}
+            or identity["kind"] not in ("guest", "rokid", "device")
+            or not isinstance(identity["device"], str)
+            or not re.fullmatch("[0-9a-f]{64}", identity["device"])
+            or identity["account"] != ("" if identity["kind"] == "guest" else link.pk)):
+        raise PermissionDenied
+    GlassesIdentity.objects.update_or_create(
+        player=link, defaults={
+            "kind": identity["kind"],
+            "navigator_hash": identity["device"],
+            "rokid_hash": link.pk if identity["kind"] == "rokid" else "",
+        },
+    )
+
+
 @transaction.atomic
-def _resolve(subject, address, traveler=None):
+def _resolve(subject, address, traveler=None, identity=None):
     # Serialize first use by subject *before* creating any Evennia objects.
     # An error anywhere in provisioning rolls the reservation back as well.
     link, created = MiniPlayer.objects.select_for_update().get_or_create(subject=subject)
@@ -132,6 +149,8 @@ def _resolve(subject, address, traveler=None):
         ).first()
     if not _is_player(account) or Account.is_banned(username=account.key, ip=address):
         raise PermissionDenied
+    if identity is not None:
+        _record_glasses_identity(link, identity)
 
     characters = account.characters.all()
     if not characters:
@@ -159,7 +178,10 @@ def login_mini(session, subject, traveler=None):
         or Account.is_banned(ip=session.address)
     ):
         raise PermissionDenied
-    account, character = _resolve(subject, session.address, traveler)
+    identity = session.server_data.pop("identity", None)
+    if identity is not None and session.protocol_key != "rokid-glasses":
+        raise PermissionDenied
+    account, character = _resolve(subject, session.address, traveler, identity)
     # Wait for a durable binding before publishing a login or taking over an
     # earlier session. Evennia restores the puppet and its prelogout location.
     session.sessionhandler.login(session, account)

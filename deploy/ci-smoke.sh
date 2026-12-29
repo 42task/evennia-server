@@ -10,7 +10,11 @@ PYTHONPATH=deploy "$python" -B -m unittest discover -s deploy/speech -p 'test_*.
 docker run --rm --network none --platform linux/amd64 --entrypoint python \
   -e DJANGO_SETTINGS_MODULE=evennia.settings_default \
   -v "$PWD/mygame/server/conf/test_speech_ticket.py:/opt/evennia/mygame/server/conf/test_speech_ticket.py:ro" \
-  "$image" -B -m unittest server.conf.test_speech_ticket
+  -v "$PWD/mygame/server/conf/test_guest.py:/opt/evennia/mygame/server/conf/test_guest.py:ro" \
+  "$image" -B -c 'from django.conf import settings
+import unittest
+settings.SECRET_KEY = "disposable-guest-tests"
+unittest.main(module=None)' server.conf.test_speech_ticket server.conf.test_guest
 run_id="mud-check-$$"
 db="$run_id-db"
 game="$run_id-game"
