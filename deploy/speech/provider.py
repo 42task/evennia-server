@@ -1,4 +1,4 @@
-"""One private Shengwang STT task per uploaded press. No game credentials."""
+"""One private Shengwang conversational Agent per press. Only consume user ASR."""
 from base64 import b64encode
 from contextlib import contextmanager
 import http.client
@@ -10,10 +10,12 @@ import tempfile
 from threading import Event, Lock
 import time
 
+from speech import reply
 from speech.audio import decode
-from speech.text import Transcript
+from speech.agent_transcript import Transcript
 
-BASE = "/cn/api/speech-to-text/v1/projects/"
+BASE = "/cn/api/conversational-ai-agent/v2/projects/"
+COMPLETIONS = "https://g.4mr.cn/mud/speech/agent/completions"
 _config_lock = Lock()
 _service = None
 
@@ -36,6 +38,7 @@ def ready():
             from agora.rtc.agora_service import AgoraService
             from agora.rtc.agora_base import AgoraServiceConfig
             from agora_key.RtcTokenBuilder2 import RtcTokenBuilder  # noqa: F401
+            from agora_key.convoai_token_builder import ConvoAITokenBuilder  # noqa: F401
             service = AgoraService()
             # The SDK derives a second agoraapi.log from the configured parent.
             # Keep both sinks private and discard their contents.
@@ -67,17 +70,16 @@ class Task:
         self.channel = "coast" + secrets.token_hex(16)
         self.uid = str(100000000 + secrets.randbelow(900000000))
         self.publisher = str(1000000000 + secrets.randbelow(500000000))
-        self.subscriber = str(1500000000 + secrets.randbelow(500000000))
         self.path = BASE + env["AGORA_APP_ID"]
-        self.sign = lambda uid: sign(self.channel, int(uid))
+        self.token = sign(self.channel, self.publisher)
         if env.get("AGORA_CUSTOMER_ID"):
             key = env["AGORA_CUSTOMER_ID"] + ":" + env["AGORA_CUSTOMER_SECRET"]
             self.auth = "Basic " + b64encode(key.encode()).decode()
         else:
-            self.auth = 'agora token="' + self.sign(self.publisher) + '"'
+            self.auth = 'agora token="' + self.token + '"'
 
     def request(self, path, data=None, timeout=4):
-        client = http.client.HTTPSConnection("api.sd-rtn.com", timeout=timeout)
+        client = http.client.HTTPSConnection("api.agora.io", timeout=timeout)
         try:
             client.request("POST" if data is not None else "GET", self.path + path,
                            None if data is None else json.dumps(data).encode(),
@@ -92,15 +94,29 @@ class Task:
 
     @contextmanager
     def running(self, check):
+        with reply.authorize() as key, self._session(check, key):
+            yield
+
+    @contextmanager
+    def _session(self, check, key):
         check()
         deadline = time.monotonic() + 11
         result = self.request("/join", {
-            "name": self.channel, "languages": ["zh-CN"], "maxIdleTime": 10,
-            "rtcConfig": {
-                "channelName": self.channel, "subscribeAudioUids": [self.uid],
-                "enableJsonProtocol": True, "subBotUid": self.subscriber,
-                "subBotToken": self.sign(self.subscriber), "pubBotUid": self.publisher,
-                "pubBotToken": self.sign(self.publisher),
+            "name": self.channel,
+            "properties": {
+                "channel": self.channel, "token": self.token,
+                "agent_rtc_uid": self.publisher, "remote_rtc_uids": [self.uid],
+                "idle_timeout": 10,
+                "advanced_features": {"enable_rtm": False},
+                "parameters": {"data_channel": "datastream", "opt_out": True},
+                "asr": {"language": "zh-CN", "vendor": "fengming",
+                        "keywords": ["掌柜", "爬树", "木牌", "古井", "风暴海崖", "吊桥", "客栈", "重听"]},
+                # The Agent requires a conversation endpoint. Return an empty
+                # completion on our own host. No external LLM receives raw
+                # transcripts and no reply is played over Rokid's narration.
+                "llm": {"url": COMPLETIONS, "api_key": key,
+                        "params": {"model": "no-reply"}, "max_history": 1,
+                        "output_modalities": ["audio"]},
             },
         }, timeout=8)
         agent = result.get("agent_id")
@@ -109,7 +125,7 @@ class Task:
         path = "/agents/" + agent
         try:
             check()
-            while result.get("status") in ("STARTING", "RECOVERING"):
+            while result.get("status") in ("STARTING", "RECOVERING", "IDLE"):
                 time.sleep(.35)
                 check()
                 remaining = deadline - time.monotonic()
@@ -125,7 +141,7 @@ class Task:
             try:
                 self.request(path + "/leave", {}, timeout=3)
             except Exception:
-                # Channel teardown and maxIdleTime also bound an orphaned task.
+                # Channel teardown and idle_timeout also bound an orphaned task.
                 pass
 
 
@@ -149,8 +165,12 @@ class Capture:
             try:
                 if self.frames > 512:
                     raise ValueError()
+                previous = self.transcript.final()
                 self.transcript.push(payload)
-                self.updated = time.monotonic()
+                # Agent state events continue even after ASR has finalized.
+                # Only transitions in the complete user caption reset the timer.
+                if self.transcript.final() != previous:
+                    self.updated = time.monotonic()
             except Exception:
                 self.failed.set()
 
@@ -184,8 +204,8 @@ class Capture:
             time.sleep(max(0, started + (index + 9) * .02 - time.monotonic()))
         self.check()
         with self.lock:
-            if self.transcript.text():
-                # A late correction without a final packet must veto the command.
+            if not self.frames or self.failed.is_set() or self.transcript.text():
+                # Missing Agent data or an incomplete correction is a relay fault.
                 raise Unavailable()
         return ""
 
@@ -195,11 +215,12 @@ def transcribe(wav, cancelled):
     from agora.rtc.rtc_connection_observer import IRTCConnectionObserver
     from agora.rtc.local_user_observer import IRTCLocalUserObserver
     from agora_key.RtcTokenBuilder2 import Role_Publisher, RtcTokenBuilder
+    from agora_key.convoai_token_builder import ConvoAITokenBuilder
 
     def sign(channel, uid):
-        return RtcTokenBuilder.build_token_with_uid(
+        return ConvoAITokenBuilder.build_token(
             os.environ["AGORA_APP_ID"], os.environ["AGORA_APP_CERTIFICATE"],
-            channel, uid, Role_Publisher, 120, 120)
+            channel, uid, 120, 120)
 
     task = Task(sign, os.environ)
     capture = Capture(task, cancelled)
@@ -219,14 +240,19 @@ def transcribe(wav, cancelled):
         on_audio_track_publication_failure = on_stream_message_error = fail
 
     capture.check()
-    connection = _service.create_rtc_connection(RTCConnConfig(), RtcConnectionPublishConfig())
+    config = RTCConnConfig()
+    config.auto_subscribe_audio = config.auto_subscribe_video = 0
+    connection = _service.create_rtc_connection(config, RtcConnectionPublishConfig())
     if not getattr(connection, "conn_handle", None):
         raise Unavailable()
     try:
         observer = Events()
+        user_token = RtcTokenBuilder.build_token_with_uid(
+            os.environ["AGORA_APP_ID"], os.environ["AGORA_APP_CERTIFICATE"],
+            task.channel, int(task.uid), Role_Publisher, 120, 120)
         if (connection.register_observer(observer) != 0 or
                 connection.register_local_user_observer(observer) != 0 or
-                connection.connect(task.sign(task.uid), task.channel, task.uid) != 0):
+                connection.connect(user_token, task.channel, task.uid) != 0):
             raise Unavailable()
         deadline = time.monotonic() + 6
         while not capture.connected.wait(.05):

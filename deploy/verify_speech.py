@@ -77,6 +77,8 @@ def request(port, path, body, statuses, headers=None):
 def verify(port):
     for path in ("/prepare", "/mud/speech/prepare", "/mud/mini/prepare"):
         request(port, path, b"{}", (404,))
+    request(port, "/mud/speech/agent/completions", b"{}", (401,),
+            {"Authorization": "Bearer " + "0" * 48})
     audio = test_clip()
 
     def turn(ticket, expected):

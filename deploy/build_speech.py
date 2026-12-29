@@ -27,6 +27,7 @@ def build():
     key = vendor / "agora_key"
     key.mkdir(parents=True, exist_ok=True)
     for name, digest in {
+        "convoai_token_builder.py": "60de398e7d343e6b479819922810b2395952a87fb48cf5aa925dc3a4c962dc0d",
         "RtcTokenBuilder2.py": "aefee47f653815bfbbdc04708e8518dd06e5213925b43c99a56d261a54de0f46",
         "AccessToken2.py": "799fc0e8086dbca5b72be639f6fb1d5abbb5637774f752fb64de6790ab34af50",
         "Packer.py": "b7caab1a63a0ca5237adbd28bd5f73ab5cb47317808d2806466717a55cceda3f",

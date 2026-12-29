@@ -1,5 +1,4 @@
 """Local tests. All external calls and the RTC connection are replaced."""
-import gzip
 import http.client
 import json
 import struct
@@ -7,7 +6,7 @@ from threading import Thread
 import unittest
 from unittest.mock import Mock, patch
 
-from speech import audio, provider, server
+from speech import audio, provider, reply, server
 
 
 def wave(rate=16000, channels=1, bits=16, codec=1, ms=200):
@@ -19,9 +18,8 @@ def wave(rate=16000, channels=1, bits=16, codec=1, ms=200):
 
 
 def caption(uid, final=True):
-    return gzip.compress(json.dumps({"transcript": {
-        "uid": uid, "sentenceId": 1, "text": "爬树", "isFinal": final,
-    }}).encode())
+    return json.dumps({"object": "user.transcription", "user_id": uid, "turn_id": 1,
+                       "stream_id": 89, "text": "爬树", "final": final}).encode()
 
 
 class WaveTests(unittest.TestCase):
@@ -60,10 +58,21 @@ class StreamTests(unittest.TestCase):
                                          {"agent_id":"a", "status":"RUNNING"}, {}]
         with patch.object(provider.time, "sleep"), self.assertRaises(provider.Cancelled):
             with self.task.running(self.capture.check):
+                props = self.task.request.call_args_list[0].args[1]["properties"]
+                callback = "Bearer " + props["llm"]["api_key"]
+                self.assertTrue(reply.allowed(callback))
                 raise provider.Cancelled()
+        self.assertFalse(reply.allowed(callback))
         calls = self.task.request.call_args_list
         self.assertEqual([call.args[0] for call in calls], ["/join", "/agents/a", "/agents/a/leave"])
-        self.assertEqual(calls[0].args[1]["rtcConfig"]["subscribeAudioUids"], [self.task.uid])
+        self.assertEqual(props["remote_rtc_uids"], [self.task.uid])
+        self.assertEqual(props["agent_rtc_uid"], self.task.publisher)
+        self.assertEqual(props["asr"]["vendor"], "fengming")
+        self.assertEqual(props["parameters"], {"data_channel":"datastream", "opt_out":True})
+        self.assertEqual(props["llm"]["url"], "https://g.4mr.cn/mud/speech/agent/completions")
+        self.assertNotIn("tts", props)
+        self.assertNotEqual(props["llm"]["api_key"], props["token"])
+        self.assertIn("conversational-ai-agent/v2", self.task.path)
         self.assertNotEqual(self.task.uid, self.task.publisher)
 
     def test_fail_closed_on_changed_task_or_join_failure(self):
@@ -71,7 +80,7 @@ class StreamTests(unittest.TestCase):
                                          {"agent_id":"b", "status":"RUNNING"}, {}]
         with patch.object(provider.time, "sleep"), self.assertRaises(provider.Unavailable):
             with self.task.running(self.capture.check):
-                self.fail("wrong STT task")
+                self.fail("wrong Agent task")
         self.assertEqual(self.task.request.call_args.args[0], "/agents/a/leave")
         self.task.request.reset_mock()
         self.task.request.side_effect = TimeoutError()
@@ -86,6 +95,8 @@ class StreamTests(unittest.TestCase):
         clock.now = 10
         def advance(seconds):
             clock.now += seconds
+            # State heartbeats must not keep extending the final-caption timer.
+            self.capture.receive(self.task.publisher, b'{"object":"state","state":"listening"}')
         clock.sleep.side_effect = advance
         connection = Mock()
         connection.push_audio_pcm_data.return_value = 0
@@ -158,6 +169,25 @@ class TicketTests(unittest.TestCase):
                 finally:
                     conn.close()
             try:
+                def callback(key, expected):
+                    conn = http.client.HTTPConnection(*service.server_address, timeout=2)
+                    try:
+                        conn.request("POST", "/agent/completions", b'{"private":"secret"}',
+                                     {"Authorization": "Bearer " + key})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, expected)
+                        body = response.read()
+                        self.assertNotIn(b"secret", body)
+                        if expected == 200:
+                            self.assertEqual(response.getheader("Content-Type"), "text/event-stream")
+                            self.assertTrue(body.endswith(b"data: [DONE]\n\n"))
+                    finally:
+                        conn.close()
+                with reply.authorize() as key:
+                    callback(key, 200)
+                    callback("0"*48, 401)
+                    post("/turn", wave(), 401, key)
+                callback(key, 401)
                 clip = wave()
                 stt.return_value, match.return_value = "我想上树", "爬树"
                 post("/turn", clip, 401, "0"*64)

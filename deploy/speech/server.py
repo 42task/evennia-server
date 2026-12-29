@@ -1,4 +1,4 @@
-"""Local speech process. Only /turn is mapped through the public HTTPS proxy."""
+"""Local speech process. Only the Portal can reach /prepare."""
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -10,7 +10,7 @@ import socket
 import threading
 import time
 
-from speech import provider
+from speech import provider, reply
 from speech.audio import MAX_BYTES
 from speech.text import classify
 
@@ -122,6 +122,11 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("Content-Type") != "application/json":
                 raise Reject(415)
             return grants.prepare(json.loads(self.read_body(16384)))
+        if self.path == "/agent/completions":
+            if not reply.allowed(self.headers.get("Authorization", "")):
+                raise Reject(401)
+            self.read_body(32768)  # Discard the dialogue without logging or interpreting it.
+            return reply.EMPTY
         if self.path != "/turn":
             raise Reject(404)
         if (self.headers.get("Content-Type") != "application/octet-stream"
@@ -157,9 +162,10 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             code, data = 503, {}
         try:
-            body = json.dumps(data, ensure_ascii=False).encode()
+            event = data is reply.EMPTY
+            body = data if event else json.dumps(data, ensure_ascii=False).encode()
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/event-stream" if event else "application/json")
             self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()

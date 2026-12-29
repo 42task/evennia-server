@@ -1,11 +1,9 @@
-"""Decode one private RTC turn and optionally match a current game action."""
+"""Match a private Agent transcript to a current game action."""
 
 import http.client
 import json
 import os
 import re
-import zlib
-from dataclasses import dataclass
 
 
 def _time(n):
@@ -17,108 +15,6 @@ def _valid_text(value):
     return (isinstance(value, str) and len(value) <= 160
             and not re.search(r"[\x00-\x1f\x7f-\x9f\u200b-\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff\ufeff]", value)
             and len(value.encode("utf-16-le")) <= 320)
-
-
-def _decode(payload):
-    if not isinstance(payload, (bytes, bytearray)) or len(payload) > 16384:
-        raise ValueError
-    stream = zlib.decompressobj(wbits=16 + zlib.MAX_WBITS)
-    data = stream.decompress(payload, 32769)
-    if not stream.eof or stream.unused_data or len(data) > 32768:
-        raise ValueError
-    packet = json.loads(data.decode("utf-8"))
-    if not isinstance(packet, dict):
-        raise ValueError
-    return packet
-
-
-@dataclass
-class _Part:
-    sentence: int
-    offset: int
-    duration: int | None
-    text: str
-    final: bool
-    scalar: bool
-
-
-class Transcript:
-    """One instance per press. The RTC receiver also verifies the publisher bot."""
-
-    def __init__(self, uid: int):
-        if isinstance(uid, str) and re.fullmatch(r"[1-9][0-9]{0,9}", uid):
-            uid = int(uid)
-        if type(uid) is not int or not 0 < uid <= 0xffffffff:
-            raise ValueError("invalid uid")
-        self.uid = uid
-        self._parts: list[_Part] = []
-        self._failed = False
-
-    def text(self) -> str:
-        return "".join(part.text for part in self._parts).strip()
-
-    def final(self) -> str:
-        return self.text() if all(part.final for part in self._parts) else ""
-
-    def push(self, payload: bytes):
-        if self._failed:
-            raise ValueError("invalid transcript")
-        try:
-            packet = _decode(payload)
-            if "transcript" not in packet:
-                return
-            item = packet["transcript"]
-            if not isinstance(item, dict):
-                raise ValueError
-            uid = item.get("uid")
-            if uid == str(self.uid) or (type(uid) is int and uid == self.uid):
-                self._accept(item)
-        except (ValueError, RecursionError, zlib.error):
-            # Never expose a valid prefix after a corrupt correction.
-            self._failed = True
-            self._parts.clear()
-            raise ValueError("invalid transcript") from None
-
-    def _accept(self, item):
-        results = item.get("results", [])
-        if not isinstance(results, list) or ("sentenceId" in item and not _time(item["sentenceId"])):
-            raise ValueError
-        if "results" in item and not results and item.get("text", "") == "":
-            return
-        # Mixed packets can have a final envelope but a provisional last word.
-        parts = results or [item]
-        for part in parts:
-            if not isinstance(part, dict):
-                raise ValueError
-            offset = part.get("offset")
-            if offset is None and len(parts) == 1:
-                offset = item.get("offset")
-                if offset is None:
-                    offset = item.get("sentenceId", item.get("textTs"))
-            final, text, duration = part.get("isFinal"), part.get("text"), part.get("duration")
-            if (not _time(offset) or ("duration" in part and not _time(duration))
-                    or type(final) is not bool or not _valid_text(text)):
-                raise ValueError
-            sentence = item.get("sentenceId", offset)
-            new = _Part(sentence, offset, duration, text, final, not results)
-            # A scalar final can refine the start of its provisional sentence.
-            # In an array, distinct offsets are distinct fragments.
-            for index, old in enumerate(self._parts):
-                if old.sentence != sentence or (old.offset != offset and not (old.scalar and new.scalar)):
-                    continue
-                if old.final:
-                    if final and old.text != text:
-                        raise ValueError
-                elif final or duration is None or old.duration is None or duration >= old.duration:
-                    self._parts[index] = new
-                break
-            else:
-                self._parts.append(new)
-                if len(self._parts) > 160:
-                    raise ValueError
-        self._parts.sort(key=lambda part: (part.offset, part.sentence))
-        if not _valid_text(self.text()):
-            raise ValueError
 
 
 # Keep aligned with ShengLinQiJing/app/world-intent.js. A snapshot can also
@@ -158,6 +54,14 @@ _ALIASES = {
 }
 _NAMES = {cmd.replace(" ", "") for cmd in (*_WORLD, *_COMMON)}
 _NAMES.update(word for words in _ALIASES.values() for word in words.split())
+
+# Full spoken requests that have a single meaning even without a model.
+# Exact menu labels and ordinals are already handled by the glasses.
+_DIRECT = {
+    "爬树": re.compile(r"爬上[这那]棵[老大]?树|爬到[这那]棵[老大]?树上"),
+    "读 木牌": re.compile(r"读(?:一下|一读)(?:[这那]块)?木牌"),
+    "进店": re.compile(r"走进(?:[这那]家)?客栈"),
+}
 
 _PRIVATE = re.compile(
     r"掌柜|老板|酒保|店家|密码|口令|验证码|密钥|令牌|api.?key|token|https?://|"
@@ -211,11 +115,21 @@ _PROMPT = (
 
 def classify(transcript: str, actions: list[str]) -> str:
     """Offer at most one suggestion. The glasses still validate the live menu."""
-    key = os.environ.get("MINIMAX_API_KEY", "").strip()
-    if not key or not _valid_text(transcript) or _skip(transcript):
+    if not _valid_text(transcript) or _skip(transcript):
         return ""
     available = dict.fromkeys(a for a in actions if isinstance(a, str) and a in _WORLD)
     commands = [*available, *_COMMON][:64]
+    # An embedded or unavailable request must not be reinterpreted as a
+    # different action by the model. Keep question marks and inner punctuation.
+    words = _request(re.sub(r"[。！.!]$", "", re.sub(r"\s", "", transcript)))
+    matches = [cmd for cmd, pattern in _DIRECT.items() if pattern.search(words)]
+    if matches:
+        if len(matches) != 1 or not _DIRECT[matches[0]].fullmatch(words):
+            return ""
+        return matches[0] if matches[0] in commands else ""
+    key = os.environ.get("MINIMAX_API_KEY", "").strip()
+    if not key:
+        return ""
     menu = [{"command": c, "aliases": _ALIASES.get(c, "")} for c in commands]
     model = os.environ.get("MINIMAX_MODEL") or "MiniMax-M3"
     options = ({"thinking": {"type": "disabled"}} if model == "MiniMax-M3"

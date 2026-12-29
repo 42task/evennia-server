@@ -1,103 +1,11 @@
-"""Offline coverage of RTC transcript assembly and the MiniMax privacy boundary."""
+"""Offline coverage of game actions and the MiniMax privacy boundary."""
 
-import gzip
 import json
 import os
 import unittest
 from unittest.mock import patch
 
-from speech.text import Transcript, classify
-
-
-def packet(value):
-    return gzip.compress(json.dumps(value).encode())
-
-
-def caption(**fields):
-    return packet({"transcript": {"uid": 42, "sentenceId": 1, "offset": 200,
-                                  "text": "爬树", "isFinal": True, **fields}})
-
-
-class TestTranscript(unittest.TestCase):
-    def test_only_requested_speaker(self):
-        for uid in ([42], True, 0, -1, 2**32, 42.0, "042", "4e1", None):
-            with self.subTest(uid=uid), self.assertRaises(ValueError):
-                Transcript(uid)
-        turn = Transcript("42")
-        turn.push(packet({"translation": {"uid": 42, "text": "climb"}}))
-        for uid in (13, [42], "042", None, True, 42.0):
-            turn.push(caption(uid=uid))
-        self.assertEqual(turn.text(), "")
-        self.assertEqual(turn.final(), "")
-        turn.push(caption(uid="42"))
-        self.assertEqual(turn.final(), "爬树")
-
-    def test_provisional_updates_do_not_override_a_final(self):
-        turn = Transcript(42)
-        turn.push(caption(offset=0, text="怕输", isFinal=False, duration=500))
-        turn.push(caption(offset=0, text="怕", isFinal=False, duration=200))
-        self.assertEqual(turn.text(), "怕输")
-        self.assertEqual(turn.final(), "")
-        turn.push(caption())
-        turn.push(caption())
-        turn.push(caption(text="迟到的草稿", isFinal=False))
-        self.assertEqual(turn.final(), "爬树")
-        turn.push(caption(offset=600, sentenceId=2))
-        self.assertEqual(turn.final(), "爬树爬树")
-
-    def test_out_of_order_veto(self):
-        turn = Transcript(42)
-        turn.push(caption())
-        turn.push(caption(sentenceId=0, offset=0, text="不", isFinal=False))
-        self.assertEqual(turn.text(), "不爬树")
-        self.assertEqual(turn.final(), "")
-        turn.push(caption(sentenceId=0, offset=0, text="不要"))
-        self.assertEqual(turn.final(), "不要爬树")
-
-    def test_final_envelope_with_provisional_fragment(self):
-        turn = Transcript(42)
-        first = {"offset": 200, "duration": 200, "text": "爬树", "isFinal": True}
-        last = {"offset": 500, "duration": 100, "text": "不要", "isFinal": False}
-        mixed = caption(results=[first, last])
-        turn.push(mixed)
-        turn.push(caption(results=[]))
-        turn.push(caption())
-        self.assertEqual(turn.text(), "爬树不要")
-        self.assertEqual(turn.final(), "")
-        turn.push(caption(results=[{**last, "text": "不要了", "isFinal": True}]))
-        turn.push(mixed)
-        self.assertEqual(turn.final(), "爬树不要了")
-
-    def test_fallback_timestamps_empty_echo_and_deduplication(self):
-        turn = Transcript(42)
-        phrase = {"uid": 42, "textTs": 400, "text": "木牌", "isFinal": True}
-        turn.push(packet({"transcript": phrase}))
-        turn.push(caption(offset=0, results=[{"text": "读", "isFinal": True}]))
-        turn.push(packet({"transcript": {"uid": 42, "sentenceId": 1, "results": []}}))
-        turn.push(packet({"transcript": {**phrase, "results": []}}))
-        self.assertEqual(turn.final(), "读木牌")
-
-    def test_invalid_message_poisons_entire_turn(self):
-        bad = [
-            None, b"x" * 20000, b"invalid", gzip.compress(b"{"), gzip.compress(b"\xff"),
-            caption()[:-1], caption() + caption(), caption(padding="a" * 40000),
-            caption(text="上桥"), caption(text={}), caption(text="爬树\n上桥"),
-            caption(text="\udc00"), caption(text="\u202e上桥"), caption(isFinal="true"),
-            caption(isFinal=1), caption(offset=-1), caption(offset="200"), caption(sentenceId=True),
-            caption(results={}), caption(results=[None]), caption(results=[{"text": "走"}]),
-            caption(duration=False), caption(offset=300, sentenceId=2, text="字" * 159),
-            caption(sentenceId=2, text="🌊" * 80),
-        ]
-        for index, payload in enumerate(bad):
-            with self.subTest(index=index):
-                turn = Transcript(42)
-                turn.push(caption())
-                with self.assertRaisesRegex(ValueError, "invalid transcript"):
-                    turn.push(payload)
-                self.assertEqual(turn.text(), "")
-                self.assertEqual(turn.final(), "")
-                with self.assertRaisesRegex(ValueError, "invalid transcript"):
-                    turn.push(caption())
+from speech.text import classify
 
 
 class TestClassifier(unittest.TestCase):
@@ -185,4 +93,36 @@ class TestClassifier(unittest.TestCase):
     def test_no_key_no_request(self):
         del os.environ["MINIMAX_API_KEY"]
         self.assertEqual(classify("爬树", ["爬树"]), "")
+        self.https.assert_not_called()
+
+    def test_direct_requests_work_without_a_model(self):
+        del os.environ["MINIMAX_API_KEY"]
+        menu = ["读 木牌", "看 古井", "爬树", "踏上吊桥", "进店"]
+        for text, expected in (
+            ("我想爬上那棵老树。", "爬树"), ("爬上那棵老树", "爬树"),
+            ("请帮我爬上这棵大树！", "爬树"), ("我想爬到这棵树上", "爬树"),
+            ("读一下木牌", "读 木牌"), ("请读一读那块木牌。", "读 木牌"),
+            ("走进客栈", "进店"), ("我想走进这家客栈。", "进店"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(classify(text, menu), expected)
+        for text in ("老树", "那棵老树", "树顶", "那就上去", "客栈", "木牌", "第二个"):
+            with self.subTest(text=text):
+                self.assertEqual(classify(text, menu), "")
+        self.https.assert_not_called()
+
+    def test_direct_requests_require_one_available_affirmative_action(self):
+        menu = ["读 木牌", "爬树", "进店", "重新开始", "看 掌柜"]
+        self.assertEqual(classify("我想爬上那棵老树。", menu), "爬树")
+        self.assertEqual(classify("我想爬上那棵老树。", ["读 木牌", "爬树吧"]), "")
+        self.assertEqual(classify("走进客栈", []), "")
+        for text in (
+            "掌柜，我想爬上那棵老树", "对大家说，爬上那棵老树", "密码是爬上那棵老树",
+            "不想爬上那棵老树", "别爬上那棵老树", "我想爬上那棵老树？", "爬上那棵老树吗",
+            "爬上那棵老树，算了", "读一下木牌爬上那棵老树", "爬上那棵老树读木牌",
+            "爬上那棵老树爬上那棵老树", "走进客栈或读一下木牌", "爬上那棵老树\n",
+            "“爬上那棵老树”", "猜猜我想爬上那棵老树", "重新开始",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(classify(text, menu), "")
         self.https.assert_not_called()
