@@ -231,6 +231,7 @@ class Capture:
         sent = ""
         ended = False
         tail = None
+        tail_frames = 0
         last_voice = 0
         next_frame = time.monotonic()
         while True:
@@ -274,6 +275,13 @@ class Capture:
                     return ""
 
             backlog = len(pending) > 5 * size
+            # Only the checked end marker and an empty PCM buffer permit
+            # synthetic silence. Queue up to 640 ms for VAD promptly rather
+            # than making the player wait for real-time playback of silence.
+            # Then resume the normal clock if ASR is still processing.
+            if tail is not None:
+                tail_frames += 1
+            catch_up = backlog or 1 <= tail_frames <= 32
             frame = pending[:size]
             del pending[:size]
             if preroll:
@@ -287,7 +295,7 @@ class Capture:
                 raise Unavailable()
             # Feed the RTC sender's buffer faster during catch-up. Keep every
             # sample, the 16 kHz rate and frame order, including the last frame.
-            next_frame = max(now, next_frame) + (.003 if backlog else .02)
+            next_frame = max(now, next_frame) + (.003 if catch_up else .02)
             time.sleep(max(0, next_frame - time.monotonic()))
 
 

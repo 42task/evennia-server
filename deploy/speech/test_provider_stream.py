@@ -69,6 +69,31 @@ class LiveTests(TestCase):
         self.assertEqual(self.run_stream(chunks()), "爬树")
         self.assertGreaterEqual(self.now, 12)
 
+    def test_only_silence_after_checked_end_can_fast_forward(self):
+        times = []
+        def push(frame, rate, channels):
+            times.append(self.now)
+            # The VAD tail begins after two pre-roll and five live frames.
+            if len(times) > 7:
+                self.assertEqual(frame, bytes(640))
+            if len(times) == 44:
+                self.caption("爬树", True)
+            return 0
+
+        def read(timeout):
+            if len(times) == 2:
+                return b"xy" * 1600
+            if len(times) < 7:
+                return None
+            self.assertEqual(len(times), 7)
+            return b""
+
+        self.push.side_effect = push
+        self.assertEqual(self.capture.stream(self.connection, read, self.partial), "爬树")
+        self.assertAlmostEqual(times[6] - times[2], .08)
+        self.assertLess(times[39] - times[7], .11)
+        self.assertAlmostEqual(times[43] - times[39], .08)
+
     def test_cancel_provider_error_and_interim_timeout(self):
         self.capture.cancelled = lambda: True
         with self.assertRaises(provider.Cancelled):
