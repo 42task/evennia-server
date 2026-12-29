@@ -11,7 +11,7 @@ import evennia
 
 from mini import test_rooms
 from server.conf.inputfuncs import coast_room
-from world import endings, lines, parties
+from world import atlas, endings, lines, parties
 from world.coast_board import coast_board
 from world.tutorial.mob import Mob
 
@@ -23,6 +23,65 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         session.get_puppet.return_value = player
         coast_room(session)
         return json.loads(session.data_out.call_args.kwargs["coast_room"])
+
+    def test_atlas_records_arrivals_not_previews_or_client_claims(self):
+        self.eye.protocol_key = "websocket"
+        player = self.eye.puppet
+        self.assertEqual(self.card_view()["exploredRooms"], ["风暴海崖"])
+        self.send("北边小路")  # Locked until the tree is climbed.
+        self.send("爬树")
+        self.assertEqual(self.card_view()["exploredRooms"], ["风暴海崖"])
+        self.send("北边小路")
+        self.send("进店")
+        self.send("出店")
+        self.send("返回海崖")
+        expected = ["风暴海崖", "临河客栈外", "临河客栈"]
+        # No snapshots were requested en route. Never learn adjacent areas
+        # or accept a client-supplied discovery in a read-only room query.
+        session = Mock(protocol_key="websocket", logged_in=True, account=player.account)
+        session.get_puppet.return_value = player
+        coast_room(session, ["古墓"], exploredRooms=["旅途终章"])
+        self.assertEqual(json.loads(session.data_out.call_args.kwargs["coast_room"])["exploredRooms"], expected)
+        self.assertNotIn("exploredRooms", self.view())
+        peer = self.join("b").puppet
+        self.assertEqual(self.card_view(peer)["exploredRooms"], ["风暴海崖"])
+        session.account = peer.account
+        coast_room(session)
+        self.assertNotIn("exploredRooms", json.loads(session.data_out.call_args.kwargs["coast_room"]))
+        self.handler.disconnect(self.eye)
+        player.attributes.reset_cache()
+        self.eye = self.join("a")
+        self.assertEqual(self.card_view()["exploredRooms"], expected)
+
+    def test_atlas_follows_character_even_under_the_same_account(self):
+        self.eye.protocol_key = "websocket"
+        first, account = self.eye.puppet, self.eye.account
+        self.send("爬树")
+        self.send("北边小路")
+        # This fixture grants an extra character slot only for this account.
+        with patch.object(account, "check_available_slots", return_value=None):
+            second, errors = account.create_character(key="SecondScout", location=first.home)
+        self.assertTrue(second, errors)
+        account.puppet_object(self.eye, second)
+        self.assertEqual(self.eye.puppet, second)
+        self.assertEqual(self.card_view()["exploredRooms"], ["虚空大厅"])
+        self.send("教学之旅")
+        self.send("开始冒险")
+        self.send("放弃")
+        self.assertEqual(self.card_view()["exploredRooms"], ["虚空大厅", "序章", "暂别旅途", "风暴海崖"])
+        account.puppet_object(self.eye, first)
+        self.assertEqual(self.card_view()["exploredRooms"], ["风暴海崖", "临河客栈外"])
+
+    def test_all_atlas_rooms_and_only_real_destinations(self):
+        from evennia.objects.models import ObjectDB
+
+        rooms = [obj for obj in ObjectDB.objects.all() if "room" in obj._content_types]
+        numbers = [n for room in rooms if (n := atlas.room_number(room)) is not None]
+        self.assertEqual(sorted(numbers), list(atlas.ROOMS))
+        fake = evennia.create_object("typeclasses.rooms.Room", key="古墓", location=None)
+        self.assertIsNone(atlas.room_number(fake))
+        self.assertIsNone(atlas.room_number(None))
+        self.assertIsNone(atlas.room_number(self.eye.puppet))
 
     def test_ending_cards_are_private_and_collected_once_per_journey(self):
         self.eye.protocol_key = "websocket"
@@ -134,8 +193,11 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         self.assertNotIn("接替守夜", self.card_view(ally)["actions"])
         self.send("接替守夜")
         self.assertEqual(self.card_view()["endingCards"][0]["id"], "freed")
+        self.assertEqual(self.card_view()["exploredRooms"], ["风暴海崖", "残破门楼", "古墓", "旅途终章"])
+        self.assertEqual(self.card_view(ally)["exploredRooms"], ["风暴海崖", "残破门楼", "古墓"])
         self.assertEqual(ally.location, items[61])
         self.handler.data_in(peer, text=[["放弃"], {}])
+        self.assertEqual(self.card_view(ally)["exploredRooms"], ["暂别旅途", "风暴海崖", "残破门楼", "古墓"])
         self.assertEqual(self.card_view(ally)["endingCards"][0]["id"], "farewell")
         self.assertIsNone(items[29].db.storm_owner)
         self.handler.disconnect(self.eye)
@@ -144,6 +206,7 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         self.assertEqual(self.view()["place"], "旅途终章")
         self.assertEqual(self.card_view()["endingTotal"], 1)
         self.assertEqual(self.card_view()["endingCards"][0]["id"], "freed")
+        self.assertEqual(self.card_view()["exploredRooms"], ["风暴海崖", "残破门楼", "古墓", "旅途终章"])
 
     def board(self):
         snapshot = self.view()

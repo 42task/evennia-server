@@ -143,6 +143,23 @@ def check_mini(base, mode):
     print("小程序身份、手机号、首次入场或重启续玩、指令和退出验证通过。", flush=True)
 
 
+def check_atlas(ws):
+    """The same real character must remember the whole route after restart."""
+    ws.send(json.dumps(["coast_room", [], {}]))
+    deadline = time.monotonic() + 12
+    while time.monotonic() < deadline:
+        kind, args, _ = json.loads(ws.recv(timeout=max(0, deadline - time.monotonic())))
+        if kind == "coast_room" and args:
+            room = json.loads(args[0])
+            if room.get("place") != "临河客栈" or room.get("exploredRooms") != [
+                "虚空大厅", "序章", "风暴海崖", "临河客栈外", "临河客栈"
+            ]:
+                raise RuntimeError("角色当前位置或已探索区域不符")
+            print("角色地图与五处实际到达的地点完全一致。", flush=True)
+            return
+    raise RuntimeError("未收到角色地图")
+
+
 def play(ws, mode, state):
     if mode == "create":
         user = "MudCI" + secrets.token_hex(6)
@@ -180,6 +197,7 @@ def play(ws, mode, state):
     print("NPC 列表、独立记忆清除、幽灵同场限制与帮助检查通过。", flush=True)
     expect(ws, "临河客栈生命20／20", "状态")
     expect(ws, "随身物品" + weapon, "背包")
+    check_atlas(ws)
     if mode == "create":
         with open(state, "x", encoding="utf-8", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
             json.dump({"user": user, "password": password, "weapon": weapon}, f)

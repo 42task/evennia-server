@@ -61,6 +61,7 @@ def coast_room(session, *args, **kwargs):
         return
     import json
     from mini.rooms import glasses_room
+    from world.atlas import explored_rooms
     from world.coast_board import coast_board
     from world.endings import add_to_snapshot
     snapshot = glasses_room(viewer)
@@ -68,4 +69,5 @@ def coast_room(session, *args, **kwargs):
     snapshot["board"] = coast_board(viewer, snapshot)
     if session.account and session.account == viewer.account:
         add_to_snapshot(viewer, snapshot)
+        snapshot["exploredRooms"] = explored_rooms(viewer)
     session.data_out(coast_room=json.dumps(snapshot, ensure_ascii=False, allow_nan=False))

@@ -46,7 +46,7 @@ class Character(ObjectParent, DefaultCharacter):
 
     def move_to(self, destination, quiet=False, emit_to_obj=None, use_destination=True,
                 to_none=False, move_hooks=True, move_type="move", **kwargs):
-        from world import lines, parties
+        from world import atlas, lines, parties
 
         source = lines.place(self.location)
         if destination and use_destination and destination.destination:
@@ -61,6 +61,10 @@ class Character(ObjectParent, DefaultCharacter):
             destination, quiet=quiet, emit_to_obj=emit_to_obj, use_destination=use_destination,
             to_none=to_none, move_hooks=move_hooks, move_type=move_type, **kwargs,
         )
+        if moved:
+            # A tomb trigger may have already teleported us with move_hooks=False.
+            # Record the actual destination once, even for non-WebSocket players.
+            atlas.record_arrival(self)
         if source and source.region == "party":
             current = lines.place(self.location)
             if not current or current.key != source.key:
@@ -97,6 +101,9 @@ class Character(ObjectParent, DefaultCharacter):
         return parties.leave(self) if parties.party_id(self) else True
 
     def at_post_puppet(self, **kwargs):
+        from world.atlas import record_arrival
+
+        record_arrival(self)
         self.msg(f"\n你以|c{self.get_display_name(self)}|n的身份进入了世界。输入 |w帮助|n 查看指令。")
         if self.location:
             if self.location.access(self, "view"):

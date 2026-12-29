@@ -4,6 +4,8 @@ The character's tutorial tags and health are per journey. The account stores
 only ordered counts; text, artwork IDs and eligibility all come from the server.
 """
 
+from world.atlas import room_number
+
 CARDS = {
     "escape": ("携宝归航", False, "你携剑远航，古堡又亮起一盏孤灯。"),
     "victor": ("破雾剑士", True, "剑光穿透重甲，幽灵化作漫天星火。"),
@@ -14,25 +16,9 @@ WATCH = "接替守夜"
 VICTORY_TAG = "storm_guardian_defeated"
 
 
-# Global passage and epilogue rooms have canonical aliases but no line.
-# Keep them out of the regional population and routing logic.
-_SHARED = {"leaving tutorial": 5, "tut#16": 64, "tut#05": 21, "tut#06": 23,
-           "tut#07": 24, "tut#08": 27}
-
-
-def _room_number(room):
-    from world.lines import place
-
-    if not room or "room" not in room._content_types:
-        return None
-    if where := place(room):
-        return where.number
-    return next((_SHARED[a.lower()] for a in room.aliases.all() if a.lower() in _SHARED), None)
-
-
 def _in_adventure(character, location):
-    number = _room_number(location)
-    return number is not None and number not in (5, 64) and character.db.health_max is not None
+    number = room_number(location)
+    return number is not None and number not in (2, 3, 5, 64) and character.db.health_max is not None
 
 
 def mark_victory(attacker, room):
@@ -89,7 +75,7 @@ def award(character, source, destination, move_type):
     Re-login, line transfers, leaving the intro and re-entering an epilogue
     are not completions. Existing in-progress saves use the same unlocks.
     """
-    start, end = _room_number(source), _room_number(destination)
+    start, end = room_number(source), room_number(destination)
     if not start or not end:
         return
     if end == 5 and move_type == "give_up" and _in_adventure(character, source):
