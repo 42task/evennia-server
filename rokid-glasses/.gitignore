@@ -1,7 +1,0 @@
-node_modules/
-app/shared/
-app/.aix/*
-!app/.aix/agent-id
-dist/*.tmp
-# The companion platform's source changes belong to its private repository.
-/platform/storm-coast.patch

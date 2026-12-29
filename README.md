@@ -1,6 +1,6 @@
 # 风暴海崖 · 古堡之谜
 
-[项目交接与验收](HANDOFF.md) · [Rokid 眼镜开发包与操作](rokid-glasses/README.md) · [浏览器单人原型与条漫](rokid-preview/README.md)
+[项目交接与验收](HANDOFF.md) · [《声临奇境》眼镜端（私有仓库）](https://github.com/gdgeek/ShengLinQiJing) · [浏览器单人原型与条漫](rokid-preview/README.md)
 
 基于 Evennia 6.1 教学世界的中文 MUD。网页入口为 [g.4mr.cn/mud/](https://g.4mr.cn/mud/)，WebSocket 使用 `wss://g.4mr.cn/mud/ws`。游戏内输入「帮助」查看登录方法。新角色可以依次输入「教学」「开始」「爬树」「北」「进店」「取武器」。
 
