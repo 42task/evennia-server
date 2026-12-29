@@ -156,6 +156,12 @@ def verify(port):
         for eye in eyes:
             eye.see(CLIFF, names - {eye.room["name"]})
         print("12 个眼镜会话和 1 个小程序角色在海崖相遇，每副眼镜均看到另外 12 人。", flush=True)
+        scene = scout.room.get("sceneMd5")
+        if not re.fullmatch("[0-9a-f]{32}", scene or "") or any(
+            eye.room.get("sceneMd5") != scene for eye in eyes
+        ):
+            raise RuntimeError("海崖场景图缺失或不一致")
+        print("眼镜房间快照的场景图 MD5 一致。", flush=True)
         channel = scout.room.get("voiceRoom")
         if not re.fullmatch("sc_[0-9a-f]{32}", channel or "") or any(
             eye.room.get("voiceRoom") != channel for eye in eyes

@@ -1,6 +1,8 @@
 """Real tutorial rooms, in-memory sessions and a deterministic reactor clock."""
 
+import hashlib
 import json
+from pathlib import Path
 from unittest.mock import patch
 
 import evennia
@@ -12,10 +14,24 @@ from evennia.utils.idmapper.models import flush_cache
 from twisted.internet.defer import succeed
 from twisted.internet.task import Clock
 
-from mini.rooms import allowed_glasses_command, glasses_room
+from mini.rooms import _SCENE_MD5, allowed_glasses_command, glasses_room
 from server.conf.mini_identity import verify_glasses
 from server.conf.serversession import ServerSession
 from world.provision import provision
+
+
+class TestSceneFiles(SimpleTestCase):
+    def test_scene_ids_match_actual_bitmap_bytes(self):
+        root = Path(__file__).with_name("scenes")
+        self.assertEqual(set(_SCENE_MD5.values()), {path.stem for path in root.glob("*.json")})
+        for digest in set(_SCENE_MD5.values()):
+            body = (root / (digest + ".json")).read_bytes()
+            self.assertLessEqual(len(body), 8192)
+            self.assertEqual(hashlib.md5(body, usedforsecurity=False).hexdigest(), digest)
+            rows = json.loads(body)
+            self.assertEqual(len(rows), 40)
+            for row in rows:
+                self.assertRegex(row, r"^[ .+*#]{0,186}$")
 
 
 class TestCommandPolicy(SimpleTestCase):
@@ -120,6 +136,7 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertIn(first["avatar"], ("hood", "hat", "topknot", "bandana", "braids", "plume"))
         self.assertEqual(first["avatar"], self.eye.puppet.db.storm_avatar)
         self.assertEqual(first["place"], "风暴海崖")
+        self.assertEqual(first["sceneMd5"], _SCENE_MD5["风暴海崖"])
         self.assertEqual(first["players"], [])
         self.assertEqual((first["hp"], first["maxHp"]), (20, 20))
         self.assertNotIn("北边小路", first["actions"])
@@ -207,6 +224,7 @@ class TestGlassesRooms(TransactionTestCase):
         offline = evennia.create_object("typeclasses.characters.Character",
                                         key="离线旅人", location=self.eye.puppet.location)
         self.assertIsNone(glasses_room(offline)["voiceRoom"])
+        self.assertNotIn("sceneMd5", glasses_room(offline))
 
     def test_commands_use_game_locks_and_actual_exits(self):
         self.send("北边小路")
@@ -216,6 +234,8 @@ class TestGlassesRooms(TransactionTestCase):
         self.send("北边小路")
         self.assertEqual(self.view()["place"], "临河客栈外")
         self.send("进店")
+        self.assertEqual(self.view()["sceneMd5"], _SCENE_MD5["临河客栈"])
+        self.assertNotEqual(self.view()["sceneMd5"], _SCENE_MD5["风暴海崖"])
         self.assertIn("取武器", self.view()["actions"])
         self.assertEqual(self.view()["players"], [])  # the innkeeper is an NPC
         self.send("取武器")
@@ -229,6 +249,7 @@ class TestGlassesRooms(TransactionTestCase):
             for _ in range(5):
                 self.send("东")
         self.assertEqual(self.view()["place"], "残破门楼")
+        self.assertEqual(self.view()["sceneMd5"], _SCENE_MD5["残破门楼"])
         self.send("城堡一角")
         self.assertIn("看 方尖碑", self.view()["actions"])
         self.assertIn("格挡", self.view()["actions"])
@@ -242,6 +263,7 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertEqual(sum(a.endswith("墓") for a in self.view()["actions"]), 5)
         self.send(("蓝鸟墓", "女骑手墓", "戴冠王后墓", "盾牌墓", "英雄墓")[self.eye.puppet.db.puzzle_clue])
         self.assertEqual(self.view()["place"], "古墓")
+        self.assertEqual(self.view()["sceneMd5"], _SCENE_MD5["古墓"])
         self.assertNotIn("结束旅程", self.view()["actions"])
         self.send("取武器")
         self.assertIn("结束旅程", self.view()["actions"])
@@ -250,6 +272,7 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertIn("返回大厅", self.view()["actions"])
         self.send("返回大厅")
         self.assertIn("教学之旅", self.view()["actions"])
+        self.assertNotIn("sceneMd5", self.view())
         self.send("教学之旅")
         self.assertIn("开始冒险", self.view()["actions"])
         self.send("开始冒险")
@@ -265,6 +288,7 @@ class TestGlassesRooms(TransactionTestCase):
         before = self.eye.puppet.ndb.dark_searches
         self.assertIsNone(self.view()["players"])
         self.assertIsNone(self.view()["voiceRoom"])
+        self.assertNotIn("sceneMd5", self.view())
         self.assertEqual(self.view()["actions"], ["摸索"])
         self.clock.advance(2)
         self.assertEqual(self.eye.puppet.ndb.dark_searches, before)

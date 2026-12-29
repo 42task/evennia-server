@@ -6,6 +6,16 @@ import re
 from math import isfinite
 
 
+# MD5 identifies the exact bytes of a public, immutable 186 x 40 bitmap.
+# Use exact room names shared by instances. Unmapped rooms have no artwork.
+_SCENE_ROOMS = {
+    "c703c45e5bb7ec06bf53b3fcfb056b77": ("风暴海崖", "临河客栈外", "深渊吊桥", "崖壁石台",),
+    "df83311629d47fea0e606b62bdda5c51": ("临河客栈",),
+    "ca6b15839d9d8cafcf556dbe45877fa2": ("残破门楼", "内城墙下", "城堡一角", "荒芜庭院", "神殿遗迹", "旅途终章",),
+    "47bd8a1fb3a6e773e73a6babcba453f7": ("墓前厅", "古墓", "蓝鸟墓", "女骑手墓", "戴冠王后墓", "盾牌墓", "英雄墓", "漆黑地牢",),
+}
+_SCENE_MD5 = {name: digest for digest, names in _SCENE_ROOMS.items() for name in names}
+
 _EXITS = frozenset((
     "教学之旅", "离开教学", "重新开始", "返回大厅", "开始冒险",
     "北边小路", "返回海崖", "进店", "出店", "踏上吊桥", "钻洞", "攀链",
@@ -134,6 +144,8 @@ def glasses_room(viewer):
             result["actions"] = ["点燃 木片" if light else "摸索"]
         return result
 
+    if scene := _SCENE_MD5.get(room.key):
+        result["sceneMd5"] = scene
     visible = room.filter_visible(room.contents_get(exclude=viewer), viewer)
     # Keep the payload bounded even on a crowded map. A character with multiple
     # sessions occupies one slot. No account name, ID or private profile is sent.

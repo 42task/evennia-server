@@ -10,6 +10,7 @@ new private --state file across the restart. Never archive that file.
 """
 
 import argparse
+import hashlib
 import html
 import http.client
 import json
@@ -43,6 +44,13 @@ def check_client(base, expected):
     version = json.loads(fetch(base, "/mud/version.json", {"application/json"}))
     if not isinstance(version, dict) or version.get("gitCommit") != expected:
         raise RuntimeError("version.json 的 gitCommit 与预期版本不符")
+    scenes = list((Path(__file__).resolve().parents[1] / "mygame/mini/scenes").glob("*.json"))
+    if not scenes:
+        raise RuntimeError("缺少场景图")
+    for scene in scenes:
+        data = fetch(base, "/mud/static/scenes/" + scene.name, {"application/json"}).encode("utf-8")
+        if hashlib.md5(data, usedforsecurity=False).hexdigest() != scene.stem or data != scene.read_bytes():
+            raise RuntimeError(f"场景图与版本不符 {scene.name}")
     # A parent application's HTML fallback can also return 200. Check both
     # the client markup and that the proxy serves JavaScript at these paths.
     page = fetch(base, "/mud/", {"text/html"})

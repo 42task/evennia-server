@@ -15,6 +15,7 @@
 !mygame/**/*.js
 !mygame/**/*.css
 !mygame/**/*.mo
+!mygame/mini/scenes/*.json
 !mygame/**/LICENSE.txt
 !mygame/server/conf/WHIP-LICENSE.txt
 mygame/server/conf/secret_settings*
