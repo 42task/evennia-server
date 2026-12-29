@@ -7,6 +7,10 @@
 !deploy/webproxy/vendor.mjs
 !deploy/runtime/
 !deploy/runtime/*.py
+!deploy/speech/
+!deploy/speech/*.py
+!deploy/build_speech.py
+!deploy/check_speech_sdk.py
 !deploy/requirements.txt
 !mygame/
 !mygame/**/

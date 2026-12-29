@@ -5,10 +5,12 @@ short-lived play token. The Server receives a verified subject, optional
 traveler selection and plain text.
 """
 
+import http.client
 import json
 import re
 import secrets
 from collections import deque
+from os import environ
 from time import monotonic
 
 from evennia.server.session import Session
@@ -26,6 +28,28 @@ from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
 
 ROOM_LIMIT = 16 * 1024
 RECHECK_SECONDS = 45
+SPEECH_WORKERS = 4
+SPEECH_DEADLINE = 2
+
+
+def _prepare_speech(subject, mode, actions):
+    """Worker thread. Only a verified subject and the server's menu leave the Portal."""
+    client = http.client.HTTPConnection("127.0.0.1", 4175, timeout=1.5)
+    try:
+        payload = {"subject": subject, "mode": mode, "actions": actions}
+        client.request("POST", "/prepare", body=json.dumps(payload).encode(),
+                       headers={"Content-Type": "application/json"})
+        response = client.getresponse()
+        if response.status != 200:
+            return 429 if response.status == 429 else None
+        raw = response.read(513)
+        if len(raw) > 512:
+            return None
+        data = json.loads(raw)
+        if isinstance(data, dict) and set(data) == {"token"}:
+            return data["token"] if isinstance(data["token"], str) else None
+    finally:
+        client.close()
 
 
 def _reply(request, status, payload=None):
@@ -57,6 +81,8 @@ class MiniSession(Session):
         self._check_timer = None
         self._voice_room = self._voice_uid = None
         self._voice_requests = deque()
+        self._speech_actions = self._speech_request = self._speech_timer = None
+        self._speech_requests = deque()
         self.protocol_flags.update(NOCOLOR=True, SCREENWIDTH={0: 48})
         self.resource = resource
         self.login = login
@@ -118,6 +144,8 @@ class MiniSession(Session):
         _cancel(self._check_timer)
         self._device_authorization = None
         self._voice_room = self._voice_uid = None
+        self._speech_actions = None
+        self._finish_speech(409)
         self.flush(409)
         _reply(self.login, 503)
         self.login = None
@@ -188,9 +216,10 @@ class MiniSession(Session):
     send_prompt = send_text
 
     def send_glasses_room(self, text=None, *args, **kwargs):
-        # A malformed or hidden room must immediately invalidate the old
-        # channel. The replay queue is never consulted to authorize a join.
+        # Invalidate old permissions before parsing. Hidden rooms have no voice
+        # channel but can still offer safe private actions such as 摸索.
         self._voice_room = None
+        self._speech_actions = None
         if self.protocol_key != "rokid-glasses" or not isinstance(text, str) or len(text) > ROOM_LIMIT:
             return
         try:
@@ -206,6 +235,10 @@ class MiniSession(Session):
             return
         if isinstance(room.get("players"), list) and valid_channel(room.get("voiceRoom")):
             self._voice_room = room["voiceRoom"]
+        actions = room.get("actions")
+        if (isinstance(actions, list) and len(actions) <= 64
+                and all(allowed_glasses_command(a) and not a.startswith(("说 ", "掌柜 ")) for a in actions)):
+            self._speech_actions = tuple(actions)
         self.sequence += 1
         self.messages.append({"id": self.sequence, "room": room})
         self.flush()
@@ -236,6 +269,58 @@ class MiniSession(Session):
         self.refresh()
         _reply(request, 200, grant)
 
+    def speech(self, request, mode):
+        if self.protocol_key != "rokid-glasses" or not self._device_authorization:
+            return _reply(request, 403)
+        if mode not in ("world", "control"):
+            return _reply(request, 400)
+        if environ.get("STORM_SPEECH") != "1":
+            return _reply(request, 503)
+        actions = self._speech_actions if mode == "world" else ()
+        if (actions is None or not isinstance(self.suid, str)
+                or not re.fullmatch(r"[a-f0-9]{64}", self.suid)):
+            return _reply(request, 409)
+        now = monotonic()
+        while self._speech_requests and self._speech_requests[0] <= now - 30:
+            self._speech_requests.popleft()
+        workers = self.resource.speech_workers
+        if self in workers or len(self._speech_requests) >= 12 or len(workers) >= SPEECH_WORKERS:
+            return _reply(request, 429)
+        self._speech_requests.append(now)
+        worker = threads.deferToThread(_prepare_speech, self.suid, mode, actions)
+        workers.add(self)
+        self._speech_request = request
+        self._speech_timer = reactor.callLater(SPEECH_DEADLINE, self._finish_speech, 503)
+        request.notifyFinish().addErrback(lambda _: self._abort_speech(request))
+        worker.addBoth(self._prepared, self.suid, mode, actions)
+
+    def _abort_speech(self, request):
+        if self._speech_request is request:
+            self._finish_speech(None)
+
+    def _prepared(self, result, subject, mode, actions):
+        # A timeout or disconnected HTTP client cannot cancel a running thread.
+        # Keep its slot occupied until it settles, and discard its late result.
+        self.resource.speech_workers.discard(self)
+        if self._speech_request is None:
+            return
+        if (self.resource.active.get(self.token) is not self or not self.logged_in
+                or not self._device_authorization or self.suid != subject
+                or monotonic() - self.started >= 3600
+                or (mode == "world" and self._speech_actions != actions)):
+            return self._finish_speech(409)
+        if not isinstance(result, str) or not re.fullmatch(r"[a-f0-9]{64}", result):
+            return self._finish_speech(429 if result == 429 else 503)
+        self.refresh()
+        self._finish_speech(200, {"token": result})
+
+    def _finish_speech(self, status, payload=None):
+        _cancel(self._speech_timer)
+        request, self._speech_request = self._speech_request, None
+        self._speech_timer = None
+        if status is not None:
+            _reply(request, status, payload)
+
     def send_default(self, *args, **kwargs):
         # Never expose other protocols' control packets to this client.
         pass
@@ -248,6 +333,7 @@ class MiniResource(Resource):
         super().__init__()
         self.handler = handler
         self.active = {}
+        self.speech_workers = set()
         self.verifying = 0
         self.rechecks = DeferredSemaphore(4)
 
@@ -266,7 +352,8 @@ class MiniResource(Resource):
         auth = request.getHeader("authorization") or ""
         if not re.fullmatch(r"Bearer [a-f0-9]{64}", auth):
             return _reply(request, 401)
-        if request.postpath not in ([b"login"], [b"glasses"], [b"poll"], [b"send"], [b"voice"], [b"close"]):
+        if request.postpath not in ([b"login"], [b"glasses"], [b"poll"], [b"send"],
+                                    [b"voice"], [b"speech"], [b"close"]):
             return _reply(request, 404)
         action = request.postpath[0]
         body = request.content.read(4097)
@@ -274,7 +361,8 @@ class MiniResource(Resource):
             return _reply(request, 400)
         data = json.loads(body)
         traveler = None
-        fields = {b"poll": {"after"}, b"send": {"text"}, b"voice": {"roomKey"}}.get(action, set())
+        fields = {b"poll": {"after"}, b"send": {"text"}, b"voice": {"roomKey"},
+                  b"speech": {"mode"}}.get(action, set())
         if action == b"glasses" and isinstance(data, dict) and data.keys() & TRAVELER_FIELDS:
             # Older gateways reject all nonempty logins with 400. The glasses
             # retry those without a selection, so signal bad selections separately.
@@ -304,6 +392,8 @@ class MiniResource(Resource):
             return _reply(request, 409)
         if action == b"voice":
             return session.voice(request, data["roomKey"])
+        if action == b"speech":
+            return session.speech(request, data["mode"])
         session.refresh()
         if action == b"poll":
             return session.poll(request, data["after"])

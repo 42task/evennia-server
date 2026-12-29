@@ -6,6 +6,11 @@ commit=${2:?expected revision}
 python=${PYTHON:-python3}
 # Keep the existing 13-player glasses check on a single line by default.
 capacity=${STORM_TEST_LINE_CAPACITY:-30}
+PYTHONPATH=deploy "$python" -B -m unittest discover -s deploy/speech -p 'test_*.py'
+docker run --rm --network none --platform linux/amd64 --entrypoint python \
+  -e DJANGO_SETTINGS_MODULE=evennia.settings_default \
+  -v "$PWD/mygame/server/conf/test_speech_ticket.py:/opt/evennia/mygame/server/conf/test_speech_ticket.py:ro" \
+  "$image" -B -m unittest server.conf.test_speech_ticket
 run_id="mud-check-$$"
 db="$run_id-db"
 game="$run_id-game"
@@ -47,6 +52,7 @@ docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
   -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 640m \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 96 \
   -v "$state_dir/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem \
+  -e STORM_SPEECH=1 -v "$PWD/deploy/fixture_speech.py:/opt/evennia/deploy/speech/provider.py:ro" \
   -e EVENNIA_DB_HOST="$db" -e EVENNIA_DB_PASSWORD=disposable-instance-only \
   -e EVENNIA_SECRET_KEY="$(openssl rand -hex 32)" "$image" >/dev/null
 verify_round() {
@@ -59,6 +65,7 @@ verify_round() {
       "$python" deploy/verify.py "$origin" --commit "$commit" --mode "$1" --state "$state_dir/account.json"
       if [ "$1" = resume ] && [ "$capacity" -ge 13 ]; then
         "$python" deploy/verify_glasses.py "$origin"
+        "$python" deploy/verify_speech.py "$origin" --disposable-game "$game"
       fi
       return
     fi

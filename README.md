@@ -80,6 +80,8 @@ python3 deploy/verify.py https://g.4mr.cn/mud/ --commit "$(git rev-parse publish
 
 眼镜玩家须明确称呼「掌柜」并提供内容才能发起私聊，例如「掌柜，今晚有房吗？」。未匹配的语句不转发，含密码、验证码等敏感词的私聊由客户端和游戏服务拦截。
 
-Portal 每约 45 秒向平台 `/api/v1/games/storm-coast/me` 重验。独立 Rokid 身份和微信角色使用不同的账号空间。原设备会话仍须满足签名绑定和已验证手机号条件。`/mud/mini/login` 仍只接收小程序凭据。游戏令牌用于短期的 poll、send、close、voice 会话。房间快照由服务器按角色实际位置和可见权限生成。眼镜端只执行限定的游戏指令及单行发言。
+Portal 每约 45 秒向平台 `/api/v1/games/storm-coast/me` 重验。独立 Rokid 身份和微信角色使用不同的账号空间。原设备会话仍须满足签名绑定和已验证手机号条件。`/mud/mini/login` 仍只接收小程序凭据。游戏令牌用于短期的 poll、send、close、voice 和 speech 请求。房间快照由服务器按角色实际位置和可见权限生成。眼镜端只执行限定的游戏指令及单行发言。
+
+《声临奇境》1.3.11 登录后可以使用[私人语音服务](deploy/speech/README.md)。有屏和无屏先向游戏网关申请一次性语音票据，再通过同域服务上传录音，由声网转写。未登录、未启用或无法取得票据时，眼镜尝试系统识别。无需电脑中转。部署时设置 `STORM_SPEECH=1` 和声网项目凭据。
 
 可选的声网双向 WHIP 需要在部署环境设置 `AGORA_APP_ID`、`AGORA_APP_CERTIFICATE`、`AGORA_WHIP_BASE_URL`。未配置时语音房返回 503，游戏、名单和文字聊天仍可用。房间签名凭据有效 120 秒，切换房间后不可续签旧频道。开发环境在独立数据库和身份服务上执行 `deploy/verify_glasses.py`，检查 12 个眼镜会话与 1 个微信会话同场、移动、消息、权限和退出。

@@ -7,9 +7,9 @@ services:
     restart: unless-stopped
     init: true
     stop_grace_period: 25s
-    mem_limit: 640m
+    mem_limit: 896m
     cpus: "0.75"
-    pids_limit: 96
+    pids_limit: 192
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     tmpfs:
@@ -22,6 +22,12 @@ services:
       AGORA_APP_ID: ${AGORA_APP_ID:-}
       AGORA_APP_CERTIFICATE: ${AGORA_APP_CERTIFICATE:-}
       AGORA_WHIP_BASE_URL: ${AGORA_WHIP_BASE_URL:-}
+      STORM_SPEECH: ${STORM_SPEECH:-0}
+      STORM_SPEECH_DAILY_LIMIT: ${STORM_SPEECH_DAILY_LIMIT:-300}
+      AGORA_CUSTOMER_ID: ${AGORA_CUSTOMER_ID:-}
+      AGORA_CUSTOMER_SECRET: ${AGORA_CUSTOMER_SECRET:-}
+      MINIMAX_API_KEY: ${MINIMAX_API_KEY:-}
+      MINIMAX_MODEL: ${MINIMAX_MODEL:-MiniMax-M3}
       DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
       DEEPSEEK_DAILY_LIMIT: ${DEEPSEEK_DAILY_LIMIT:-300}
     networks: [proxy]

@@ -1,0 +1,202 @@
+"""Local speech process. Only /turn is mapped through the public HTTPS proxy."""
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+import re
+import secrets
+import select
+import socket
+import threading
+import time
+
+from speech import provider
+from speech.audio import MAX_BYTES
+from speech.text import classify
+
+
+class Reject(Exception):
+    def __init__(self, code):
+        self.code = code
+
+
+@dataclass(frozen=True)
+class Ticket:
+    expires: float
+    subject: str
+    mode: str
+    actions: list
+
+
+class Grants:
+    """One unused ticket per subject. Only uploads consume the daily budget."""
+    def __init__(self, limit, concurrency=2):
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.active = set()
+        self.concurrency = concurrency
+        self.limit = limit
+        self.day = self.used = 0
+        self.retry = 0
+
+    def _check(self, subject):
+        today = int(time.time() // 86400)
+        if self.day != today:
+            self.day, self.used = today, 0
+        if self.retry > time.monotonic():
+            raise Reject(503)
+        if self.used >= self.limit or len(self.active) >= self.concurrency or subject in self.active:
+            raise Reject(429)
+
+    def prepare(self, payload):
+        if not isinstance(payload, dict) or payload.keys() != {"subject", "mode", "actions"}:
+            raise Reject(400)
+        subject, mode, actions = payload["subject"], payload["mode"], payload["actions"]
+        if (not isinstance(subject, str) or not re.fullmatch("[0-9a-f]{64}", subject)
+                or mode not in ("control", "world") or not isinstance(actions, list)
+                or (mode == "control" and actions) or len(actions) > 64
+                or not all(isinstance(a, str) and a.isprintable() and 0 < len(a) <= 80 for a in actions)):
+            raise Reject(400)
+        with self.lock:
+            self._check(subject)
+            now = time.monotonic()
+            self.pending = {key: t for key, t in self.pending.items()
+                            if t.expires > now and t.subject != subject}
+            if len(self.pending) >= 128:
+                raise Reject(429)
+            token = secrets.token_hex(32)
+            self.pending[token] = Ticket(now + 60, subject, mode, actions)
+            return {"token": token}
+
+    def consume(self, bearer):
+        if not re.fullmatch("Bearer [a-f0-9]{64}", bearer):
+            raise Reject(401)
+        with self.lock:
+            ticket = self.pending.pop(bearer[7:], None)
+            if ticket is None or ticket.expires <= time.monotonic():
+                raise Reject(401)
+            self._check(ticket.subject)
+            self.active.add(ticket.subject)
+            self.used += 1
+            return ticket
+
+    def finish(self, ticket, failure=False):
+        with self.lock:
+            self.active.discard(ticket.subject)
+            if failure:
+                # A failed provider must not keep accepting more recordings.
+                self.retry = time.monotonic() + 30
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def setup(self):
+        self.request.settimeout(8)
+        super().setup()
+
+    def cancelled(self):
+        try:
+            return bool(select.select([self.connection], [], [], 0)[0] and
+                        not self.connection.recv(1, socket.MSG_PEEK))
+        except OSError:
+            return True
+
+    def read_body(self, limit):
+        lengths = self.headers.get_all("Content-Length", [])
+        if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                or not re.fullmatch("[0-9]{1,10}", lengths[0])):
+            raise Reject(400)
+        size = int(lengths[0])
+        if size > limit:
+            raise Reject(413)
+        body = self.rfile.read(size)
+        if not size or len(body) != size:
+            raise Reject(400)
+        return body
+
+    def handle_post(self):
+        grants = self.server.grants
+        if self.path == "/prepare":
+            if self.headers.get("Content-Type") != "application/json":
+                raise Reject(415)
+            return grants.prepare(json.loads(self.read_body(16384)))
+        if self.path != "/turn":
+            raise Reject(404)
+        if (self.headers.get("Content-Type") != "application/octet-stream"
+                or self.headers.get("X-Coast-Client") != "glasses-v1"
+                or self.headers.get("X-Coast-Format") != "audio/wav"):
+            raise Reject(415)
+        ticket = grants.consume(self.headers.get("Authorization", ""))
+        failed = False
+        try:
+            wav = self.read_body(MAX_BYTES)
+            try:
+                transcript = provider.transcribe(wav, self.cancelled)
+            except ValueError:
+                raise Reject(415) from None
+            except Exception:
+                failed = not self.cancelled()
+                raise Reject(503) from None
+            if self.cancelled() or not transcript:
+                raise Reject(422)
+            command = classify(transcript, ticket.actions) if ticket.mode == "world" else ""
+            return {"transcript": transcript, "command": command}
+        finally:
+            grants.finish(ticket, failed)
+
+    def do_POST(self):
+        try:
+            data = self.handle_post()
+            code = 200
+        except Reject as error:
+            code, data = error.code, {}
+        except (ValueError, RecursionError):
+            code, data = 400, {}
+        except Exception:
+            code, data = 503, {}
+        try:
+            body = json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        except OSError:
+            pass
+
+
+class Server(ThreadingHTTPServer):
+    def __init__(self, port, limit):
+        self.slots = threading.BoundedSemaphore(10)
+        self.grants = Grants(limit)
+        super().__init__(("127.0.0.1", port), Handler)
+
+    def process_request(self, request, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, address)
+        except Exception:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, address):
+        try:
+            super().process_request_thread(request, address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, client_address):
+        # Never expose request headers, voice or provider diagnostics.
+        pass
+
+
+if __name__ == "__main__":
+    if os.environ.get("STORM_SPEECH") != "1" or not provider.ready():
+        raise SystemExit(1)
+    with Server(4175, int(os.environ.get("STORM_SPEECH_DAILY_LIMIT", "300"))) as service:
+        service.serve_forever()

@@ -23,6 +23,19 @@ def start(*command):
     return subprocess.Popen(command, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
+def start_speech():
+    # Keep database credentials, login secrets and the NPC key out of the RTC process.
+    deploy = Path(__file__).resolve().parent.parent
+    env = {k: v for k, v in os.environ.items() if k in {
+        "STORM_SPEECH", "STORM_SPEECH_DAILY_LIMIT", "AGORA_APP_ID", "AGORA_APP_CERTIFICATE",
+        "AGORA_CUSTOMER_ID", "AGORA_CUSTOMER_SECRET", "MINIMAX_API_KEY", "MINIMAX_MODEL",
+    }}
+    env.update(PYTHONPATH=os.pathsep.join((str(deploy), str(deploy / "vendor"))), HOME="/tmp")
+    return subprocess.Popen([sys.executable, "-B", "-m", "speech.server"], env=env, cwd="/tmp",
+                            start_new_session=True, stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 def stop(children):
     # Portal first asks the Server to shut down cleanly over AMP. If AMP is
     # unavailable, signal the Server directly after a short grace period.
@@ -71,9 +84,22 @@ def supervise(children):
 
     next_check = time.monotonic() + 2
     deadline = time.monotonic() + 90
+    next_speech_start = 0
     while not STOPPING:
+        # Optional speech failures must not disconnect players or restart the game.
+        if os.environ.get("STORM_SPEECH") == "1":
+            worker = children.get("speech")
+            if worker is not None and worker.poll() is not None:
+                print("Speech unavailable, retrying in 30 seconds", file=sys.stderr)
+                children.pop("speech")
+                next_speech_start = time.monotonic() + 30
+            if "speech" not in children and time.monotonic() >= next_speech_start:
+                try:
+                    children["speech"] = start_speech()
+                except OSError:
+                    next_speech_start = time.monotonic() + 30
         for name, process in children.items():
-            if process.poll() is not None:
+            if name != "speech" and process.poll() is not None:
                 print(f"{name} exited unexpectedly ({process.returncode})", file=sys.stderr)
                 return 1
         if time.monotonic() >= next_check:

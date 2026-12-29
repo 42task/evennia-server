@@ -1,3 +1,8 @@
+FROM python:3.12-slim-bookworm AS speech_build
+WORKDIR /build
+COPY deploy/build_speech.py .
+RUN python build_speech.py
+
 FROM python:3.12-slim-bookworm AS py_build
 WORKDIR /build
 COPY deploy/requirements.txt ./
@@ -22,6 +27,10 @@ COPY --from=py_build /runtime/ /usr/local/
 COPY --from=mud_assets /assets/vendor/ /opt/evennia/deploy/webproxy/vendor/
 COPY deploy/webproxy/nginx.conf deploy/webproxy/connection.js /opt/evennia/deploy/webproxy/
 COPY deploy/runtime/*.py /opt/evennia/deploy/runtime/
+COPY --from=speech_build /build/vendor/ /opt/evennia/deploy/vendor/
+COPY deploy/speech/*.py /opt/evennia/deploy/speech/
+COPY deploy/check_speech_sdk.py /opt/evennia/deploy/
+RUN --network=none PYTHONPATH=/opt/evennia/deploy/vendor python /opt/evennia/deploy/check_speech_sdk.py
 COPY mygame/ ./
 ARG GIT_COMMIT=local
 LABEL org.opencontainers.image.revision=$GIT_COMMIT
