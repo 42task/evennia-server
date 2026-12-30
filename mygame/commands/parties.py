@@ -79,7 +79,10 @@ class CmdParty(Command):
             self.msg("你还没有队伍。输入「组队」创建，或「帮助 组队」查看玩法。")
         elif speech:
             for member in roster:
-                member.msg(f"【队伍】{caller.get_display_name(member)}：{raw(speech)}", from_obj=caller)
+                name = caller.get_display_name(member)
+                member.msg(f"【队伍】{name}：{raw(speech)}", from_obj=caller,
+                           coast_story=dict(kind="chat", role="player", speaker=name, name=name,
+                                            delivery="party", audience="party"))
         elif self.cmdname == "队聊":
             self.msg("用法　队聊 内容")
         else:

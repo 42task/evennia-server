@@ -56,6 +56,10 @@ def coast_room(session, *args, **kwargs):
     """Optional read-only snapshot for a logged-in WebSocket player."""
     if session.protocol_key != "websocket" or not session.logged_in:
         return
+    # Re-negotiate per connection on every poll, including voice snapshots.
+    # A previous puppet's opt-in must not survive an invalid request.
+    session.coast_story_v = 0
+    session.coast_links = False
     viewer = session.get_puppet()
     if viewer is None:
         return
@@ -68,6 +72,11 @@ def coast_room(session, *args, **kwargs):
     snapshot.pop("voiceRoom", None)
     snapshot["board"] = coast_board(viewer, snapshot)
     if session.account and session.account == viewer.account:
+        # A capability of this authenticated connection, never a player setting.
+        session.coast_links = kwargs.get("links") is True
+        version = kwargs.get("story_v")
+        if type(version) is int and version == 1:
+            session.coast_story_v = 1
         add_to_snapshot(viewer, snapshot)
         snapshot["exploredRooms"] = explored_rooms(viewer)
     session.data_out(coast_room=json.dumps(snapshot, ensure_ascii=False, allow_nan=False))

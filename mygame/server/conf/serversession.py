@@ -6,6 +6,7 @@ import re
 from evennia.server.serversession import ServerSession as BaseServerSession
 from twisted.internet import reactor
 
+from world.story_metadata import annotate
 from mini.rooms import allowed_glasses_command, glasses_room
 
 
@@ -92,6 +93,13 @@ def localize(text):
 class ServerSession(BaseServerSession):
     _room_timer = None
     _last_room = None
+    coast_story_v = 0
+    coast_links = False
+
+    def at_login(self, account):
+        self.coast_story_v = 0
+        self.coast_links = False
+        super().at_login(account)
 
     def at_sync(self):
         super().at_sync()
@@ -148,6 +156,8 @@ class ServerSession(BaseServerSession):
         self._room_timer = reactor.callLater(2, self._publish_room)
 
     def at_disconnect(self, reason=None):
+        self.coast_story_v = 0
+        self.coast_links = False
         if self._room_timer is not None and self._room_timer.active():
             self._room_timer.cancel()
         self._room_timer = self._last_room = None
@@ -173,9 +183,17 @@ class ServerSession(BaseServerSession):
         self.update_session_counters()
 
     def data_out(self, **kwargs):
+        # Object.msg forwards all extra kwargs as independent wire commands.
+        # Consume the internal hint even for clients which did not opt in.
+        source = kwargs.pop("coast_story", None)
         value = kwargs.get("text")
         if isinstance(value, (tuple, list)) and value:
             kwargs["text"] = (localize(value[0]), *value[1:])
         elif isinstance(value, str):
             kwargs["text"] = localize(value)
+        if (self.coast_story_v == 1 and self.protocol_key == "websocket"
+                and self.logged_in and self.puppet and self.account == self.puppet.account):
+            for key in ("text", "prompt"):
+                if key in kwargs:
+                    kwargs[key] = annotate(kwargs[key], source)
         super().data_out(**kwargs)

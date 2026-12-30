@@ -9,6 +9,7 @@ from evennia import CmdSet, Command, logger, search_object
 from evennia.contrib.tutorials.tutorial_world import mob as original
 
 from world.dialogue import DeepSeekDialogue
+from world.story_metadata import combat_lines
 
 from .objects import TutorialObject
 
@@ -50,6 +51,10 @@ class Mob(DeepSeekDialogue, TutorialObject, original.Mob):
     """保持原有怪物的属性和定时器回调名，兼容已创建的幽灵。"""
 
     __applabel__ = "tutorial_zh"
+    story_speaker = "ghost"
+    waiting_cue = dict(event="oath", animation="hiss")
+    quiet_cue = dict(event="murmur", animation="whisper", emotion="stern")
+    reply_event = "spirit"
     persona = (
         "你是雾中的守卫幽灵，永世巡守海崖古堡。你对生者抱有敌意，惜字如金。"
         "你记得守卫的誓言，也见过方尖碑、神殿和墓穴。可以给隐晦线索，"
@@ -76,12 +81,14 @@ class Mob(DeepSeekDialogue, TutorialObject, original.Mob):
     def announce_move_from(self, destination, **kwargs):
         if self.location:
             self.location.msg_contents(
-                "幽灵卷成一团浓雾，飘向{dest}。", mapping={"dest": destination}, exclude=self
+                "幽灵卷成一团浓雾，飘向{dest}。", mapping={"dest": destination}, exclude=self,
+                coast_story=dict(kind="narration", event="ghost_leave", audience="room"),
             )
 
     def announce_move_to(self, source_location, **kwargs):
         if self.location:
-            self.location.msg_contents("一阵寒气袭来，雾中浮现出幽灵的身影。", exclude=self)
+            self.location.msg_contents("一阵寒气袭来，雾中浮现出幽灵的身影。", exclude=self,
+                                       coast_story=dict(kind="narration", event="ghost_arrive", audience="room"))
 
     def at_hit(self, weapon, attacker, damage):
         from world.endings import mark_victory
@@ -89,14 +96,16 @@ class Mob(DeepSeekDialogue, TutorialObject, original.Mob):
         # Evennia removes the ghost from its room on the lethal blow. A
         # respawn or an administrator's moboff must never grant kill credit.
         room = self.location
-        super().at_hit(weapon, attacker, damage)
+        with combat_lines(self):
+            super().at_hit(weapon, attacker, damage)
         if room and self.db.is_dead:
             mark_victory(attacker, room)
 
     def do_attack(self, *args, **kwargs):
         """按原版的三刺两砍选招。索敌用存档名，旁观者看到角色的中文显示名。"""
         if random.random() < 0.01 and self.db.irregular_msgs:
-            self.location.msg_contents(random.choice(self.db.irregular_msgs))
+            self.location.msg_contents(random.choice(self.db.irregular_msgs),
+                                       coast_story=dict(kind="environment", event="mist", audience="room"))
         target = self._find_target(self.location)
         if not target:
             self.start_hunting()
@@ -106,9 +115,10 @@ class Mob(DeepSeekDialogue, TutorialObject, original.Mob):
         health = target.db.health
         if health is None or health > 0:
             return
-        target.msg(self.db.defeat_msg)
+        target.msg(self.db.defeat_msg, coast_story=dict(kind="result", event="defeat", outcome="failure"))
         self.location.msg_contents(
-            self.db.defeat_msg_room % "{victim}", mapping={"victim": target}, exclude=target
+            self.db.defeat_msg_room % "{victim}", mapping={"victim": target}, exclude=target,
+            coast_story=dict(kind="result", event="defeat", audience="room"),
         )
         destinations = search_object(self.db.send_defeated_to)
         if destinations:

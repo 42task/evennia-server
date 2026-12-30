@@ -9,6 +9,7 @@ from commands.social import CmdChannel, CmdPage
 from commands.lines import LINE_HELP
 from commands.parties import PARTY_HELP
 from world import lines
+from world.dialogue import item_refusal
 
 
 GUIDE = """|c风暴海崖 · 冒险指南|n
@@ -135,7 +136,8 @@ class CmdPickUp(default_cmds.CmdGet):
                 self.msg("你不能把自己装进背包。")
                 return
             if not item.access(caller, "get"):
-                self.msg(item.db.get_err_msg or "这件东西拿不走。")
+                line = item.db.get_err_msg or "这件东西拿不走。"
+                self.msg(line, coast_story=item_refusal(item, line, "pickup"))
                 return
             if not item.at_pre_get(caller):
                 return
@@ -143,15 +145,17 @@ class CmdPickUp(default_cmds.CmdGet):
             if item.move_to(caller, quiet=True, move_type="get"):
                 lines.clear_drop(item)
                 item.at_get(caller)
-                _notify(caller, item, "捡起")
+                _notify(caller, item, "捡起", "pickup")
             else:
-                self.msg("没能拿起这件东西。")
+                self.msg("没能拿起这件东西。", coast_story=dict(kind="result", event="pickup", outcome="failure"))
 
 
-def _notify(caller, item, action):
-    caller.msg(f"你{action}了{item.get_display_name(caller)}。")
+def _notify(caller, item, action, event):
+    caller.msg(f"你{action}了{item.get_display_name(caller)}。",
+               coast_story=dict(kind="result", event=event, outcome="success"))
     caller.location.msg_contents(
-        "{you}" + action + "了{item}。", mapping={"item": item}, from_obj=caller, exclude=caller
+        "{you}" + action + "了{item}。", mapping={"item": item}, from_obj=caller, exclude=caller,
+        coast_story=dict(kind="action", event=event, audience="room"),
     )
 
 
@@ -173,9 +177,9 @@ class CmdDrop(default_cmds.CmdDrop):
                     item.db.storm_dropped_by = caller
                     item.tags.add(where.key, category="storm_drop")
                 item.at_drop(caller)
-                _notify(caller, item, "放下")
+                _notify(caller, item, "放下", "drop")
             else:
-                self.msg("这件东西放不下。")
+                self.msg("这件东西放不下。", coast_story=dict(kind="result", event="drop", outcome="failure"))
 
 
 class CmdWho(Command):

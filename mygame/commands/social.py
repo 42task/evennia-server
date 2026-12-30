@@ -311,9 +311,10 @@ class CmdPage(_ChineseSwitches, comms.CmdPage):
             tags=[("page", "comms")],
         )
         names = []
+        story = dict(kind="chat", role="player", speaker=caller.key, name=caller.key, delivery="page")
         for target in allowed:
             if target != caller:
-                target.msg(f"|g【私信】|n|c{caller.key}|n　{message}")
+                target.msg(f"|g【私信】|n|c{caller.key}|n　{message}", coast_story=story)
             offline = hasattr(target, "sessions") and not target.sessions.count()
             names.append(target.key + ("（离线，上线后可查看）" if offline else ""))
-        self.msg(f"已发给 |c{'、'.join(names)}|n　{message}")
+        self.msg(f"已发给 |c{'、'.join(names)}|n　{message}", coast_story=story)

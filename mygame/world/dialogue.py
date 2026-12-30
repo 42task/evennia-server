@@ -3,11 +3,13 @@
 import os
 import re
 
+from evennia.utils.ansi import strip_ansi
 from twisted.internet import reactor
 from twisted.internet.defer import TimeoutError, inlineCallbacks
 
 from world import deepseek
 from world.localize import LABELS
+from world.story_links import send_hint
 
 
 PLACES = {name: row[1] for row in LABELS.values() for name in row[:2]}
@@ -29,6 +31,17 @@ _RULES = (
 )
 
 
+def item_refusal(item, line, event):
+    """Only the inn's weapon barrel has an authored line from the keeper."""
+    if item.db.rack_id == "rack_barrel":
+        speech = strip_ansi(line).partition("「")[2].removesuffix("」")
+        if speech:
+            return dict(kind="dialogue", role="npc", speaker="innkeeper", name="掌柜",
+                        delivery="nearby", event="refuse", speech=speech, outcome="failure",
+                        animation="shake_head")
+    return dict(kind="result", event=event, outcome="failure")
+
+
 class DeepSeekDialogue:
     """Mixin for talkable NPCs. Never add this to the player character class."""
 
@@ -36,6 +49,19 @@ class DeepSeekDialogue:
     remote_chat = False
     waiting_line = "对方沉吟片刻……"
     quiet_line = "对方沉默地望向远方。"
+    quiet_commands = ()
+    story_speaker = None
+    waiting_cue = dict(event="thinking")
+    quiet_cue = dict(event="quiet")
+    reply_event = "talking"
+
+    def dialogue_story(self, character, event, speech=None, **cues):
+        story = dict(kind="dialogue" if speech else "narration", role="npc",
+                     speaker=self.story_speaker or self.key, name=self.key, event=event,
+                     delivery="nearby" if self.location == character.location else "remote", **cues)
+        if speech:
+            story["speech"] = speech
+        return story
 
     def can_talk_to(self, character):
         if self.has_account or not self.location or self.db.is_dead:
@@ -64,7 +90,10 @@ class DeepSeekDialogue:
         key = deepseek.api_key()
         if not key:
             if os.getenv("EVENNIA_PRODUCTION") == "1":
-                character.msg(self.quiet_line)
+                # The fixed fallback lines use outer “…” around the spoken words.
+                words = strip_ansi(self.quiet_line).partition("“")[2].removesuffix("”")
+                send_hint(character, self.quiet_line, *self.quiet_commands,
+                          coast_story=self.dialogue_story(character, speech=words, **self.quiet_cue))
             else:
                 character.msg("请在本机运行「配置掌柜密钥.command」，保存后再试。请勿在游戏里输入密钥。")
             return
@@ -78,7 +107,9 @@ class DeepSeekDialogue:
         prompt = f"{persona}{_RULES} 客人当前在{place}。"
         messages = [{"role": "system", "content": prompt}, *history, turn]
         character.ndb.dialogue_busy = True
-        pending = reactor.callLater(getattr(self, "thinking_timeout", 2), character.msg, self.waiting_line)
+        pending = reactor.callLater(getattr(self, "thinking_timeout", 2), character.msg,
+                                    self.waiting_line,
+                                    coast_story=self.dialogue_story(character, **self.waiting_cue))
         try:
             deepseek.reserve(character.account)
             answer = yield deepseek.reply(messages, key)
@@ -105,4 +136,5 @@ class DeepSeekDialogue:
         # The glasses pick a narrator from trusted message metadata. Names and
         # quoted chat from another player never select the innkeeper's voice.
         options = {"npc_voice": "keeper"} if self.remote_chat and self.key == "掌柜" else None
-        character.msg(f"|y{self.key}{action}|n“{safe_text}”", from_obj=self, options=options)
+        character.msg(f"|y{self.key}{action}|n“{safe_text}”", from_obj=self, options=options,
+                      coast_story=self.dialogue_story(character, self.reply_event, safe_text))

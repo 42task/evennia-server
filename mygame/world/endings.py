@@ -92,4 +92,4 @@ def award(character, source, destination, move_type):
     count = counts.pop(key, 0) + 1
     character.account.db.storm_ending_cards = {key: count, **counts}
     title, _, description = CARDS[key]
-    character.msg(f"结局「{title}」　{description}")
+    character.msg(f"结局「{title}」　{description}", coast_story=dict(kind="result", event="ending"))

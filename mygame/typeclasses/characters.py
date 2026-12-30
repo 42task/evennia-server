@@ -9,6 +9,7 @@ creation commands.
 """
 
 from evennia.objects.objects import DefaultCharacter
+from world.story_metadata import player_source
 
 from .objects import ObjectParent
 
@@ -28,6 +29,16 @@ class Character(ObjectParent, DefaultCharacter):
     def get_display_name(self, looker=None, **kwargs):
         # Display the tutorial names in Chinese without renaming accounts or saves.
         return {"Traveler": "旅人", "Keeper": "守望者"}.get(self.key, self.key)
+
+    def msg(self, text=None, from_obj=None, session=None, options=None, **kwargs):
+        # Evennia consumes from_obj in msg(). Capture the visible actor here,
+        # before it disappears, for both the sender's echo and other viewers.
+        if (isinstance(from_obj, Character) and "coast_story" not in kwargs
+                and isinstance(text, tuple) and len(text) == 2 and isinstance(text[1], dict)):
+            mode = text[1].get("type")
+            if mode in ("say", "whisper", "pose", "traverse", "move"):
+                kwargs["coast_story"] = player_source(mode, from_obj.get_display_name(self))
+        return super().msg(text, from_obj=from_obj, session=session, options=options, **kwargs)
 
     def get_display_desc(self, looker, **kwargs):
         # Migrated players can have both a generated outfit and their own bio.

@@ -7,6 +7,7 @@ from evennia.objects.models import ObjectDB
 from typeclasses.objects import ObjectParent
 from world.dialogue import DeepSeekDialogue
 from world.localize import LABELS
+from world.story_links import send_hint
 
 
 class DeepSeekNPC(DeepSeekDialogue, ObjectParent, LLMNPC):
@@ -17,8 +18,12 @@ class Innkeeper(DeepSeekNPC):
     """The innkeeper can also receive a traveller's message from afar."""
 
     remote_chat = True
+    story_speaker = "innkeeper"
+    waiting_cue = dict(event="thinking", animation="set_down_cup", emotion="thoughtful")
+    quiet_cue = dict(event="map", animation="point_map")
     waiting_line = "掌柜放下锡杯，想了想……"
     quiet_line = "掌柜指了指地图：“客官，我正忙着记账。输入「看」查附近的出口，输入「提示」看看下一步怎么走。”"
+    quiet_commands = ("看", "提示")
     persona = (
         "你是临河客栈的掌柜，热心、风趣，爱给冒险者倒麦酒，打烊后研究一种叫「软件开发」的魔法。"
         "楼上还剩一间临河的客房，每晚三十文。地名、指令和称呼都必须用中文。"
@@ -38,7 +43,9 @@ class Innkeeper(DeepSeekNPC):
         )
 
     def at_new_arrival(self, character):
-        character.msg("掌柜向你招了招手。输入 |w掌柜 有什么趁手的武器？|n 可以私聊。")
+        send_hint(character, "掌柜向你招了招手。输入 |w掌柜 有什么趁手的武器？|n 可以私聊。",
+                  "掌柜 有什么趁手的武器？",
+                  coast_story=self.dialogue_story(character, "welcome", animation="wave", emotion="friendly"))
 
 
 def create_innkeeper(room, **kwargs):

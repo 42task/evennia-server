@@ -12,6 +12,7 @@ from evennia import (
 from commands.innkeeper import CmdInnkeeper
 from typeclasses.objects import ChineseAppearance
 from world import endings
+from world.story_links import send_hint
 from .objects import LightSource
 
 _SEARCH_AT_RESULT = utils.object_from_module(settings.SEARCH_AT_RESULT)
@@ -28,7 +29,13 @@ class CmdTutorial(Command):
         target = self.caller.search(self.args.strip()) if self.args.strip() else self.obj
         if target:
             text = target.db.tutorial_info or "这里暂时没有更多提示。"
-            self.caller.msg(f"|G{text}|n\n\n想中途结束冒险，可以输入 |w放弃|n。")
+            # Existing tutorial_info is persisted per object. Only mark explicit
+            # examples, not the exit warning or arbitrary builder-written text.
+            send_hint(
+                self.caller, f"|G{text}|n\n\n想中途结束冒险，可以输入 |w放弃|n。",
+                "看 古堡", "看 大海", "读 木牌", "看 木牌", "爬树", "进店", "取武器", "出店",
+                "东", "西", "钻洞", "攀链", "摸索", "点燃 木片", "看 树根石墙", "移动 红根 左", "下",
+            )
 
 
 class CmdTutorialSetDetail(default_cmds.MuxCommand):
@@ -65,7 +72,7 @@ class CmdTutorialLook(default_cmds.CmdLook):
         args = self.args.strip()
         location = caller.location
         if not location:
-            caller.msg("你暂时身处虚空，四周空无一物。")
+            caller.msg("你暂时身处虚空，四周空无一物。", coast_story=dict(kind="narration", event="look"))
             return
         if args in ("", "四周", "周围", "这里", "here", "房间"):
             target = location
@@ -78,15 +85,15 @@ class CmdTutorialLook(default_cmds.CmdLook):
             if len(matches) != 1:
                 detail = self.obj.return_detail(args)
                 if detail:
-                    caller.msg(detail)
+                    caller.msg(detail, coast_story=dict(kind="narration", event="look"))
                 else:
                     _SEARCH_AT_RESULT(matches, caller, args)
                 return
             target = matches[0]
         if not target.access(caller, "view"):
-            caller.msg(f"你没有看到「{args}」。")
+            caller.msg(f"你没有看到「{args}」。", coast_story=dict(kind="result", event="look", outcome="failure"))
             return
-        caller.msg(caller.at_look(target))
+        caller.msg(caller.at_look(target), coast_story=dict(kind="narration", event="look"))
 
 
 class CmdTutorialGiveUp(default_cmds.MuxCommand):
@@ -115,7 +122,7 @@ class CmdStandWatch(Command):
     def func(self):
         door = endings.watch_exit(self.caller)
         if not door:
-            self.caller.msg("这里还不能接替守夜。")
+            self.caller.msg("这里还不能接替守夜。", coast_story=dict(kind="result", event="stand_watch", outcome="failure"))
             return
         self.caller.move_to(door.destination, move_type="stand_watch", exit_obj=door)
 
@@ -190,7 +197,8 @@ class WeatherRoom(TutorialRoom):
 
     def update_weather(self, *args, **kwargs):
         if random.random() < 0.2:
-            self.msg_contents("|w%s|n" % random.choice(WEATHER_STRINGS))
+            self.msg_contents("|w%s|n" % random.choice(WEATHER_STRINGS),
+                              coast_story=dict(kind="environment", event="weather", audience="room"))
 
 
 class CmdEvenniaIntro(Command):
@@ -244,7 +252,8 @@ def _cross(caller, bridge, step):
             caller.msg(f"吊桥{direction}端的出口失效了，请联系管理员。")
         return
     caller.db.tutorial_bridge_position = position
-    bridge.msg_contents("{traveler}扶着绳索，朝" + direction + "挪了一步。", mapping={"traveler": caller}, exclude=caller)
+    bridge.msg_contents("{traveler}扶着绳索，朝" + direction + "挪了一步。", mapping={"traveler": caller},
+                        exclude=caller, coast_story=dict(kind="action", event="bridge_step", audience="room"))
     caller.execute_cmd("look")
 
 
@@ -313,14 +322,16 @@ class CmdLookBridge(Command):
         others = [o.get_display_name(caller) for o in self.obj.contents_get(exclude=caller) if o.has_account]
         if others:
             message += "\n同在桥上的还有" + "、".join(others) + "。"
-        caller.msg(message)
+        caller.msg(message, coast_story=dict(kind="narration", event="look"))
         if pos < 3 and not caller.is_superuser and random.random() < 0.05:
             exits = search_object(self.obj.db.fall_exit)
             if exits:
-                caller.msg(f"|r{FALL_MESSAGE}|n")
+                caller.msg(f"|r{FALL_MESSAGE}|n",
+                           coast_story=dict(kind="result", event="bridge_fall", outcome="failure"))
                 caller.move_to(exits[0], quiet=True, move_type="fall")
                 self.obj.msg_contents("{traveler}脚下的木板突然断裂，人也从桥上落了下去！",
-                                      mapping={"traveler": caller})
+                                      mapping={"traveler": caller},
+                                      coast_story=dict(kind="result", event="bridge_fall", audience="room"))
 
 
 class CmdBridgeHelp(Command):
@@ -331,7 +342,8 @@ class CmdBridgeHelp(Command):
     help_category = "教学世界"
 
     def func(self):
-        self.caller.msg("抓牢绳索。输入 |w东|n 向城堡挪一步，输入 |w西|n 朝海崖退一步。桥上风大，当心脚下！")
+        send_hint(self.caller, "抓牢绳索。输入 |w东|n 向城堡挪一步，输入 |w西|n 朝海崖退一步。桥上风大，当心脚下！",
+                  "东", "西")
 
 
 class BridgeCmdSet(CmdSet):
@@ -373,7 +385,8 @@ class BridgeRoom(WeatherRoom):
 
     def update_weather(self, *args, **kwargs):
         if random.random() < 0.8:
-            self.msg_contents("|w%s|n" % random.choice(BRIDGE_WEATHER))
+            self.msg_contents("|w%s|n" % random.choice(BRIDGE_WEATHER),
+                              coast_story=dict(kind="environment", event="weather", audience="room"))
 
     def at_object_receive(self, character, source_location, move_type="move", **kwargs):
         if character.ndb.batch_batchmode or not character.has_account:
@@ -420,15 +433,16 @@ class CmdLookDark(Command):
     def func(self):
         caller = self.caller
         if any(isinstance(obj, LightSource) for obj in caller.contents):
-            caller.msg(ALREADY_LIGHTSOURCE)
+            send_hint(caller, ALREADY_LIGHTSOURCE, "点燃 木片")
             return
         attempts = caller.ndb.dark_searches or 0
         if attempts < 4 and random.random() < 0.90:
-            caller.msg(random.choice(DARK_MESSAGES))
+            caller.msg(random.choice(DARK_MESSAGES), coast_story=dict(kind="result", event="search", outcome="failure"))
             caller.ndb.dark_searches = attempts + 1
             return
         create_object(LightSource, key="松脂木片", aliases=["木片", "松脂", "splinter"], location=caller)
-        caller.msg(FOUND_LIGHTSOURCE)
+        send_hint(caller, FOUND_LIGHTSOURCE, "点燃 木片",
+                  coast_story=dict(kind="result", event="search", outcome="success"))
 
 
 class CmdDarkHelp(Command):
@@ -439,7 +453,7 @@ class CmdDarkHelp(Command):
     help_category = "教学世界"
 
     def func(self):
-        self.caller.msg("先找点能引火的东西。输入 |w摸索|n 搜寻四周，一次找不到就再试几次。")
+        send_hint(self.caller, "先找点能引火的东西。输入 |w摸索|n 搜寻四周，一次找不到就再试几次。", "摸索")
 
 
 class CmdDarkNoMatch(Command):
@@ -448,7 +462,8 @@ class CmdDarkNoMatch(Command):
     key = syscmdkeys.CMD_NOMATCH
 
     def func(self):
-        self.caller.msg("黑暗中什么也做不了。试试 |w摸索|n，找到木片后输入 |w点燃 木片|n。")
+        send_hint(self.caller, "黑暗中什么也做不了。试试 |w摸索|n，找到木片后输入 |w点燃 木片|n。",
+                  "摸索", "点燃 木片")
 
 
 class DarkCmdSet(CmdSet):
@@ -508,9 +523,11 @@ class DarkRoom(TutorialRoom):
         for obj in present:
             if obj.has_account:
                 if lit:
-                    obj.msg("光亮驱散了黑暗。输入 |w看|n，仔细打量四周。")
+                    send_hint(obj, "光亮驱散了黑暗。输入 |w看|n，仔细打量四周。", "看",
+                              coast_story=dict(kind="environment", event="light", audience="room"))
                 else:
-                    obj.msg("地牢里一片漆黑。输入 |w摸索|n，试着找点能引火的东西。")
+                    send_hint(obj, "地牢里一片漆黑。输入 |w摸索|n，试着找点能引火的东西。", "摸索",
+                              coast_story=dict(kind="environment", event="dark", audience="room"))
 
     def at_object_receive(self, obj, source_location, move_type="move", **kwargs):
         if obj.has_account:
@@ -547,7 +564,8 @@ class TeleportRoom(TutorialRoom):
         if character.is_superuser:
             character.msg(f"管理员不受机关影响。普通旅人会被送往{target.key}。")
             return
-        character.msg(self.db.success_teleport_msg if success else self.db.failure_teleport_msg)
+        character.msg(self.db.success_teleport_msg if success else self.db.failure_teleport_msg,
+                      coast_story=dict(kind="result", event="tomb", outcome="success" if success else "failure"))
         # The outer move is still in progress and will handle at_post_move once.
         if character.move_to(target, quiet=True, move_hooks=False, move_type="teleport"):
             target.at_object_receive(character, self)

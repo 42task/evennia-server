@@ -10,6 +10,8 @@ from evennia import CmdSet, Command, DefaultExit, DefaultObject
 from evennia.prototypes.spawner import spawn
 from evennia.utils import delay, search
 from typeclasses.objects import ObjectParent
+from world.dialogue import item_refusal
+from world.story_links import send_hint
 
 
 class TutorialObject(ObjectParent, DefaultObject):
@@ -45,9 +47,10 @@ class CmdRead(_ItemCommand):
         if not obj:
             return
         if obj.db.readable_text:
-            self.caller.msg(f"你凑近|C{obj.key}|n，读到上面的字迹。\n\n{obj.db.readable_text}")
+            self.caller.msg(f"你凑近|C{obj.key}|n，读到上面的字迹。\n\n{obj.db.readable_text}",
+                            coast_story=dict(kind="result", event="read", outcome="success"))
         else:
-            self.caller.msg(f"{obj.key}上没有可读的文字。")
+            self.caller.msg(f"{obj.key}上没有可读的文字。", coast_story=dict(kind="result", event="read", outcome="failure"))
 
 
 class CmdSetReadable(CmdSet):
@@ -81,14 +84,16 @@ class CmdClimb(_ItemCommand):
         elif name:
             obj = self.caller.search(name)
         else:
-            self.caller.msg("你想爬上什么？试试 |w爬树|n。")
+            send_hint(self.caller, "你想爬上什么？试试 |w爬树|n。", "爬树")
             return
         if not obj:
             return
         if obj != self.obj:
-            self.caller.msg("你试了几次，始终找不到落脚的地方。")
+            self.caller.msg("你试了几次，始终找不到落脚的地方。",
+                            coast_story=dict(kind="result", event="climb", outcome="failure"))
             return
-        self.caller.msg(obj.db.climb_text or f"你爬上{obj.key}，四下张望了一阵，又爬了下来。")
+        self.caller.msg(obj.db.climb_text or f"你爬上{obj.key}，四下张望了一阵，又爬了下来。",
+                        coast_story=dict(kind="result", event="climb", outcome="success"))
         self.caller.tags.add("tutorial_climbed_tree", category="tutorial_world")
 
 
@@ -137,15 +142,17 @@ class CmdLight(_ItemCommand):
 
     def func(self):
         if self.obj.light():
-            self.caller.msg(f"你点燃了{self.obj.key}，火苗轻轻跳动起来。")
+            self.caller.msg(f"你点燃了{self.obj.key}，火苗轻轻跳动起来。",
+                            coast_story=dict(kind="result", event="ignite", outcome="success"))
             self.caller.location.msg_contents(
                 "{you}点燃了{light}。",
                 mapping={"light": self.obj},
                 from_obj=self.caller,
                 exclude=self.caller,
+                coast_story=dict(kind="action", event="ignite", audience="room"),
             )
         else:
-            self.caller.msg(f"{self.obj.key}还在燃烧。")
+            self.caller.msg(f"{self.obj.key}还在燃烧。", coast_story=dict(kind="narration", event="light"))
 
 
 class CmdSetLight(CmdSet):
@@ -178,14 +185,17 @@ class LightSource(TutorialObject):
         if holder:
             room = holder.location or holder
             if room == holder:
-                room.msg_contents(f"地上的{self.key}闪烁了两下，熄灭了。")
+                room.msg_contents(f"地上的{self.key}闪烁了两下，熄灭了。",
+                                  coast_story=dict(kind="environment", event="burnout", audience="room"))
             else:
                 room.msg_contents(
                     "{holder}手中的火光闪了闪，熄灭了。",
                     mapping={"holder": holder},
                     exclude=holder,
+                    coast_story=dict(kind="environment", event="burnout", audience="room"),
                 )
-                holder.msg(f"你手中的{self.key}闪烁了两下，熄灭了。")
+                holder.msg(f"你手中的{self.key}闪烁了两下，熄灭了。",
+                           coast_story=dict(kind="environment", event="burnout"))
             if hasattr(room, "check_light_state"):
                 room.check_light_state()
         self.delete()
@@ -232,35 +242,40 @@ class CmdShiftRoot(_ItemCommand):
 
     def func(self):
         if len(self.arglist) != 2:
-            self.caller.msg("想往哪边挪哪条树根？试试 |w移动 红根 左|n。")
+            send_hint(self.caller, "想往哪边挪哪条树根？试试 |w移动 红根 左|n。", "移动 红根 左")
             return
         color, direction = self.arglist
         color = COLORS.get(color, color)
         direction = DIRECTIONS.get(direction, direction)
         if color not in ROOT_PAIRS:
-            self.caller.msg("墙上只有红、蓝、黄、绿四条树根。")
+            self.caller.msg("墙上只有红、蓝、黄、绿四条树根。",
+                            coast_story=dict(kind="result", event="shift_root", outcome="failure"))
             return
         vertical = color in ("red", "blue")
         low, high = ("左", "右") if vertical else ("上", "下")
         if direction not in (low, high):
-            self.caller.msg(f"这条树根只能向{low}或向{high}移动。")
+            self.caller.msg(f"这条树根只能向{low}或向{high}移动。",
+                            coast_story=dict(kind="result", event="shift_root", outcome="failure"))
             return
         positions = dict(self.obj.db.root_pos)
         delta = -1 if direction == low else 1
         new = positions[color] + delta
         if new not in (-1, 0, 1):
-            self.caller.msg(f"这条树根已经抵住了墙的{direction}边，挪不动了。")
+            self.caller.msg(f"这条树根已经抵住了墙的{direction}边，挪不动了。",
+                            coast_story=dict(kind="result", event="shift_root", outcome="failure"))
             return
         positions[color] = new
-        self.caller.msg(f"你把{ROOT_NAMES[color]}向{direction}挪了挪。")
+        self.caller.msg(f"你把{ROOT_NAMES[color]}向{direction}挪了挪。",
+                        coast_story=dict(kind="result", event="shift_root", outcome="success"))
         other = ROOT_PAIRS[color]
         if new and new == positions[other]:
             positions[other] = 0
-            self.caller.msg(f"{ROOT_NAMES[other]}被挤回了墙中央。")
+            self.caller.msg(f"{ROOT_NAMES[other]}被挤回了墙中央。", coast_story=dict(kind="result", event="root_reset"))
         self.obj.db.root_pos = positions
         self.obj.db.button_exposed = 0 not in positions.values()
         if self.obj.db.button_exposed:
-            self.caller.msg("树根终于让开了。正中露出一枚方形按钮，试试 |w按按钮|n。")
+            send_hint(self.caller, "树根终于让开了。正中露出一枚方形按钮，试试 |w按按钮|n。", "按按钮",
+                      coast_story=dict(kind="result", event="button_exposed", outcome="success"))
 
 
 class CmdPressButton(_ItemCommand):
@@ -275,19 +290,24 @@ class CmdPressButton(_ItemCommand):
 
     def func(self):
         if self.obj.db.exit_open:
-            self.caller.msg("按钮已经没入石墙，快从|w密道|n离开！")
+            send_hint(self.caller, "按钮已经没入石墙，快从|w密道|n离开！", "密道")
             return
         if not self.obj.open_wall():
-            self.caller.msg("你用力按了下去，石墙后面却只有更多的石头……")
+            self.caller.msg("你用力按了下去，石墙后面却只有更多的石头……",
+                            coast_story=dict(kind="result", event="press_button", outcome="failure"))
             return
-        self.caller.msg(
+        send_hint(
+            self.caller,
             "你摸准凹处，用力一按。片刻的寂静后，石墙在轰鸣声中向旁边滑开，碎石簌簌落下。"
-            "一条|w密道|n露了出来。趁门还没关，输入 |w密道|n 钻进去！"
+            "一条|w密道|n露了出来。趁门还没关，输入 |w密道|n 钻进去！",
+            "密道",
+            coast_story=dict(kind="result", event="press_button", outcome="success"),
         )
         self.caller.location.msg_contents(
             "{you}按下墙上的按钮，石墙轰然滑开，露出一条|w密道|n。",
             from_obj=self.caller,
             exclude=self.caller,
+            coast_story=dict(kind="action", event="press_button", audience="room"),
         )
 
 
@@ -370,11 +390,13 @@ class CrumblingWall(TutorialObject, DefaultExit):
         self.reset()
 
     def at_failed_traverse(self, traverser, **kwargs):
-        traverser.msg(f"你用力推了推{self.key}，石墙纹丝不动。")
+        traverser.msg(f"你用力推了推{self.key}，石墙纹丝不动。",
+                      coast_story=dict(kind="result", event="passage", outcome="failure"))
 
     def reset(self):
         if self.location and self.db.exit_open:
-            self.location.msg_contents("暗门猛地合拢，树根垂落下来，重新遮住了石墙。")
+            self.location.msg_contents("暗门猛地合拢，树根垂落下来，重新遮住了石墙。",
+                                       coast_story=dict(kind="environment", event="wall_close", audience="room"))
         self.db.button_exposed = False
         self.db.exit_open = False
         self.destination = None
@@ -433,12 +455,14 @@ class CmdAttack(_ItemCommand):
         cmd = self.cmdstring
         if cmd in ("parry", "defend", "格挡", "防御", "招架"):
             user.db.combat_parry_mode = True
-            user.msg("你举起武器，屏息凝神，准备挡下对手的攻击。")
-            user.location.msg_contents("{you}摆出了防御的架势。", from_obj=user, exclude=user)
+            user.msg("你举起武器，屏息凝神，准备挡下对手的攻击。", coast_story=dict(kind="action", event="guard"))
+            user.location.msg_contents("{you}摆出了防御的架势。", from_obj=user, exclude=user,
+                                       coast_story=dict(kind="action", event="guard", audience="room"))
             return
         name = self.args.strip()
         if not name:
-            user.msg("你要怎样应战？试试 |w刺击 幽灵|n、|w劈砍 幽灵|n 或 |w格挡|n。")
+            send_hint(user, "你要怎样应战？试试 |w刺击 幽灵|n、|w劈砍 幽灵|n 或 |w格挡|n。",
+                      "刺击 幽灵", "劈砍 幽灵", "格挡")
             return
         target = user.search(name, location=user.location)
         if not target:
@@ -454,24 +478,30 @@ class CmdAttack(_ItemCommand):
         damage = weapon.db.damage * (2 if thrust else 1)
         user.db.combat_parry_mode = False
         if target.db.combat_parry_mode:
-            target.msg("|G你举起武器，试着挡开这一击。|n")
+            target.msg("|G你举起武器，试着挡开这一击。|n", coast_story=dict(kind="action", event="parry"))
             hit *= 0.5
 
         verb = "刺向" if thrust else "劈向"
         landed = random.random() <= hit
+        # Contact and damage are separate results. A hit may still be resisted.
+        strike = dict(kind="result", event="thrust" if thrust else "slash",
+                      outcome="success" if landed else "failure")
         user.msg(
             f"你用{weapon.key}{verb}{target.get_display_name(user)}，"
-            + ("|g击中了！|n" if landed else "|r打空了。|n")
+            + ("|g击中了！|n" if landed else "|r打空了。|n"),
+            coast_story=strike,
         )
         target.msg(
             f"{user.get_display_name(target)}用{weapon.key}{verb}你，"
-            + ("|r你被击中了！|n" if landed else "|g你躲开了。|n")
+            + ("|r你被击中了！|n" if landed else "|g你躲开了。|n"),
+            coast_story=dict(kind="result", event="dodge", outcome="failure" if landed else "success"),
         )
         user.location.msg_contents(
             "{you}用{weapon}" + verb + "{enemy}，" + ("击中了！" if landed else "打空了。"),
             from_obj=user,
             mapping={"weapon": weapon, "enemy": target},
             exclude=[user, target],
+            coast_story=dict(strike, audience="room"),
         )
         if not landed:
             return
@@ -480,7 +510,7 @@ class CmdAttack(_ItemCommand):
         elif target.db.health:
             target.db.health -= damage
         else:
-            user.msg("这一击似乎没有起到什么作用。")
+            user.msg("这一击似乎没有起到什么作用。", coast_story=dict(kind="result", event="damage", outcome="failure"))
 
 
 class CmdSetWeapon(CmdSet):
@@ -504,7 +534,8 @@ class TutorialWeapon(TutorialObject):
 
     def reset(self):
         if self.location and self.location.has_account and self.home == self.location:
-            self.location.msg(f"{self.key}渐渐化为虚无，像从未存在过一样……")
+            self.location.msg(f"{self.key}渐渐化为虚无，像从未存在过一样……",
+                              coast_story=dict(kind="narration", event="weapon_fade"))
             self.delete()
         else:
             self.location = self.home
@@ -677,10 +708,12 @@ class TutorialWeaponRack(TutorialObject):
     def produce_weapon(self, caller):
         rack_id = self.db.rack_id
         if caller.tags.get(rack_id, category="tutorial_world"):
-            caller.msg(self.db.no_more_weapons_msg)
+            line = self.db.no_more_weapons_msg
+            caller.msg(line, coast_story=item_refusal(self, line, "weapon"))
             return
         key = random.choice(self.db.available_weapons)
         weapon = spawn(WEAPON_PROTOTYPES[key], prototype_parents=WEAPON_PROTOTYPES)[0]
         caller.tags.add(rack_id, category="tutorial_world")
         weapon.location = caller
-        caller.msg(self.db.get_weapon_msg % weapon.key)
+        caller.msg(self.db.get_weapon_msg % weapon.key,
+                   coast_story=dict(kind="result", event="weapon", outcome="success"))

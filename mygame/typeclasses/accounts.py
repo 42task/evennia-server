@@ -23,6 +23,7 @@ several more options for customizing the Guest account system.
 """
 
 from evennia.accounts.accounts import DefaultAccount, DefaultGuest
+from world.story_metadata import player_source
 
 
 class Account(DefaultAccount):
@@ -135,6 +136,16 @@ class Account(DefaultAccount):
      - at_post_chnnel_msg(message, channel, senders=None, **kwargs)
 
     """
+
+    def msg(self, text=None, from_obj=None, session=None, options=None, **kwargs):
+        # Channel messages already include their sender's public display name.
+        if (isinstance(text, tuple) and len(text) == 2 and isinstance(text[1], dict)
+                and "from_channel" in text[1] and isinstance(from_obj, (list, tuple))
+                and len(from_obj) == 1 and "coast_story" not in kwargs):
+            name = from_obj[0].get_display_name(self)
+            if name and name in text[0]:
+                kwargs["coast_story"] = player_source("channel", name)
+        return super().msg(text, from_obj=from_obj, session=session, options=options, **kwargs)
 
     def at_look(self, target=None, session=None, **kwargs):
         if hasattr(target, "return_appearance"):
