@@ -57,6 +57,33 @@ class AgentTranscriptTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 t.push(message())
 
+    def test_continuous_speech_retains_complete_ordered_segments_only(self):
+        t = Transcript(42, continuous=True)
+        t.push(message(text="我"))
+        t.push(message(text="我"))
+        t.push(message(turn_id=3, text="在", final=False))
+        self.assertEqual((t.text(), t.final()), ("我在", ""))
+        t.push(message(turn_id=3, text="在哪"))
+        t.push(message(turn_id=3, stream_id=1, text="里？"))
+        self.assertEqual(t.final(), "我在哪里？")
+        with self.assertRaises(ValueError):
+            t.push(message(turn_id=2, text="爬树"))
+        self.assertEqual((t.text(), t.final()), ("", ""))
+
+    def test_continuous_speech_never_discards_veto_or_reuses_positive_prefix(self):
+        for invalid in (message(turn_id=4), message(text="另一个定稿"), message(turn_id=3, text="人"*160)):
+            t = Transcript(42, continuous=True)
+            t.push(message())
+            with self.assertRaises(ValueError):
+                t.push(invalid)
+            self.assertEqual(t.final(), "")
+        t = Transcript(42, continuous=True)
+        t.push(message(text="爬树"))
+        t.push(message(turn_id=3, text="不爬了"))
+        self.assertEqual(t.final(), "爬树不爬了")
+        t.push(message(turn_id=4, text=""))
+        self.assertEqual(t.final(), "")
+
     def test_interleaved_out_of_order_fragments_and_duplicates(self):
         user = fragments(message(text="看 木牌🏮"))
         bot = fragments(message(object="assistant.transcription", text="踏上吊桥"), b"reply")

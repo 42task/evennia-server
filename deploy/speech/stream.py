@@ -15,8 +15,9 @@ from speech.text import _valid_text, classify
 
 
 FRAME_LIMIT = 32768
-MIN_BYTES, MAX_BYTES = 2560, 648000  # 80 ms to 20.25 s of mono 16 kHz s16le.
-IDLE, RECORD, RESULT = 5, 25, 25
+MIN_BYTES, MAX_BYTES = 2560, 2_888_000  # 80 ms to 90.25 s of mono 16 kHz s16le.
+IDLE, RECORD, RESULT = 5, 95, 25
+KEEPALIVE = 20
 
 
 class Busy(Exception):
@@ -110,7 +111,13 @@ class Turn:
             if self.cancelled():
                 return
             if not self.drained or not _valid_text(text) or not text.strip():
+                # VAD can finish during a pause while the player is still
+                # holding the button. Reject the result irrevocably, but keep
+                # reading until the byte-checked end marker or cancellation.
+                # The socket still enforces frame, duration and idle limits.
                 self.result = {"type": "error", "status": 422}
+                while not self.drained and not self.cancelled():
+                    self.read(.1)
                 return
             command = classify(text, ticket.actions) if ticket.mode == "world" else ""
             if not self.cancelled():
@@ -148,6 +155,7 @@ class Turn:
 
     def relay(self):
         sent = ""
+        last_output = monotonic()
         while True:
             remaining = min(self.deadline, self.idle) - monotonic()
             if remaining <= 0:
@@ -157,7 +165,8 @@ class Turn:
                 message = self.ws.recv(timeout=min(remaining, .03))
             except TimeoutError:
                 message = None
-            if monotonic() >= min(self.deadline, self.idle):
+            now = monotonic()
+            if now >= min(self.deadline, self.idle):
                 raise Reject(408)
             if message is not None:
                 self.receive(message)
@@ -172,6 +181,12 @@ class Turn:
             if caption and caption != sent:
                 _send(self.ws, type="partial", transcript=caption)
                 sent = caption
+                last_output = now
+            elif isinstance(message, bytes) and now - last_output >= KEEPALIVE:
+                # Quiet PCM still counts as recording. Keep the proxy's read
+                # side alive without clearing captions or extending deadlines.
+                self.ws.ping()
+                last_output = now
 
 
 def _handle(ws, grants):

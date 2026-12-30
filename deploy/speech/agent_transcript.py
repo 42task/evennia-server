@@ -17,7 +17,7 @@ _MAX_PARTS = 64
 
 
 class Ambiguous(ValueError):
-    """More than one utterance or a correction after a final caption."""
+    """Conflicting, missing or out-of-order captions within a press."""
 
 
 def _unique(pairs):
@@ -51,23 +51,26 @@ class _Message:
 
 
 class Transcript:
-    def __init__(self, uid: int):
+    def __init__(self, uid: int, *, continuous=False):
         if isinstance(uid, str) and re.fullmatch("[1-9][0-9]{0,9}", uid):
             uid = int(uid)
         if type(uid) is not int or not 0 < uid <= 0xffffffff:
             raise ValueError("invalid uid")
         self.uid = uid
+        self.continuous = continuous
+        self.segments = 0
+        self._prefix = ""
         self._pending: dict[bytes, _Message] = {}
         self._key = None
         self._text = ""
         self._final = self._failed = False
 
     def text(self) -> str:
-        return self._text.strip()
+        return (self._prefix + self._text).strip()
 
     def final(self) -> str:
         # Even an unidentified fragment could be a correction or a second turn.
-        return self.text() if self._final and not self._pending else ""
+        return self.text() if self._final and self._text.strip() and not self._pending else ""
 
     def push(self, payload: bytes):
         if self._failed:
@@ -90,6 +93,7 @@ class Transcript:
             # Never release an earlier positive command after malformed input.
             self._failed = True
             self._pending.clear()
+            self._prefix = ""
             self._text = ""
             self._final = False
             if isinstance(error, Ambiguous):
@@ -122,11 +126,20 @@ class Transcript:
         text, final = message.get("text"), message.get("final")
         if not (_time(turn) and _time(stream) and _valid_text(text) and type(final) is bool):
             raise ValueError
-        # Each caption replaces the previous hypothesis. A second utterance
-        # or contradiction after completion cannot safely select one action.
+        # A provider turn is a VAD segment, not a button release. Only a
+        # complete predecessor can be appended, never an interim hypothesis.
+        # Keep strict single-utterance handling for non-streamed clips.
         if self._key is not None and self._key != (turn, stream):
-            raise Ambiguous()
+            previous, channel = self._key
+            if (not self.continuous or not self._final or not self._text.strip()
+                    or not (turn == previous + 1 or (turn == previous and stream == channel + 1))):
+                raise Ambiguous()
+            self._prefix += self._text
+            self.segments += 1
+            self._final = False
         if self._final and (not final or self._text != text):
+            raise Ambiguous()
+        if not _valid_text(self._prefix + text):
             raise Ambiguous()
         self._key = (turn, stream)
         self._text, self._final = text, final

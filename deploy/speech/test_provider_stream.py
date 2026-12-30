@@ -11,7 +11,7 @@ from speech import provider
 class LiveTests(TestCase):
     def setUp(self):
         task = Mock(uid="42", publisher="77")
-        self.capture = provider.Capture(task, lambda: False)
+        self.capture = provider.Capture(task, lambda: False, streaming=True)
         self.connection = Mock()
         self.push = self.connection.push_audio_pcm_data
         self.push.return_value = 0
@@ -76,7 +76,7 @@ class LiveTests(TestCase):
             # The VAD tail begins after two pre-roll and five live frames.
             if len(times) > 7:
                 self.assertEqual(frame, bytes(640))
-            if len(times) == 44:
+            if len(times) == 7 + provider.TAIL_FRAMES + 5:
                 self.caption("爬树", True)
             return 0
 
@@ -91,8 +91,9 @@ class LiveTests(TestCase):
         self.push.side_effect = push
         self.assertEqual(self.capture.stream(self.connection, read, self.partial), "爬树")
         self.assertAlmostEqual(times[6] - times[2], .08)
-        self.assertLess(times[39] - times[7], .11)
-        self.assertAlmostEqual(times[43] - times[39], .08)
+        resume = 7 + provider.TAIL_FRAMES
+        self.assertAlmostEqual(times[resume] - times[7], provider.TAIL_FRAMES * .003)
+        self.assertAlmostEqual(times[resume+4] - times[resume], .08)
 
     def test_cancel_provider_error_and_interim_timeout(self):
         self.capture.cancelled = lambda: True
@@ -106,10 +107,38 @@ class LiveTests(TestCase):
         self.caption("爬树")
         self.assertEqual(self.run_stream([bytes(3200), b""]), "")
 
-    def test_guard_late_audio_and_mixed_turns(self):
+    def test_untranscribed_late_audio_cannot_commit_earlier_words(self):
         self.caption("爬树", True)
         self.assertEqual(self.run_stream([b"xy" * 1600, b""]), "")
-        self.caption("别爬", True, turn=2)
+
+    def test_stream_survives_long_pause_and_new_caption_until_release(self):
+        def chunks():
+            self.caption("我", True)
+            for _ in range(240):
+                yield bytes(3200)
+            self.assertEqual(self.partial.call_args.args, ("我",))
+            yield b"xy" * 1600
+            yield bytes(3200)
+            self.caption("在", turn=2)
+            yield bytes(3200)
+            self.caption("在哪？", True, turn=2)
+            yield bytes(3200)
+            self.assertEqual(self.partial.call_args.args, ("我在哪？",))
+            yield b""
+        self.assertEqual(self.run_stream(chunks()), "我在哪？")
+
+    def test_incomplete_correction_vetoes_prior_positive(self):
+        def chunks():
+            self.caption("爬树", True)
+            yield bytes(3200)
+            self.caption("别爬", turn=2)
+            yield bytes(3200)
+            yield b""
+        self.assertEqual(self.run_stream(chunks()), "")
+
+    def test_missing_segment_still_rejects_turn(self):
+        self.caption("爬树", True)
+        self.caption("别爬", True, turn=3)
         with self.assertRaises(provider.Ambiguous):
             self.capture.check()
 
@@ -121,8 +150,7 @@ class LiveTests(TestCase):
                 self.caption("不爬了", turn=2)
             return 0
         self.push.side_effect = push
-        with self.assertRaises(provider.Ambiguous):
-            self.run_stream([b"xy" * 1600, b""])
+        self.assertEqual(self.run_stream([b"xy" * 1600, b""]), "")
 
     def test_delivery_does_not_wait_for_leave(self):
         done = Event()

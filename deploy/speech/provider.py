@@ -17,6 +17,10 @@ from speech.agent_transcript import Ambiguous, Transcript
 
 BASE = "/cn/api/conversational-ai-agent/v2/projects/"
 COMPLETIONS = "https://g.4mr.cn/mud/speech/agent/completions"
+# This only determines caption segmentation. The client end marker is the
+# sole commit signal, including across multiple VAD segments.
+SEGMENT_MS = 1200
+TAIL_FRAMES = (SEGMENT_MS + 320) // 20
 _config_lock = Lock()
 _service = None
 # At most two active turns and two sessions finishing their /leave calls.
@@ -111,7 +115,7 @@ class Task:
                 "agent_rtc_uid": self.publisher, "remote_rtc_uids": [self.uid],
                 "idle_timeout": 10,
                 **({"turn_detection": {"mode": "default", "config": {
-                    "end_of_speech": {"mode": "vad", "vad_config": {"silence_duration_ms": 320}}
+                    "end_of_speech": {"mode": "vad", "vad_config": {"silence_duration_ms": SEGMENT_MS}}
                 }}} if streaming else {}),
                 "advanced_features": {"enable_rtm": False},
                 "parameters": {"data_channel": "datastream", "opt_out": True},
@@ -153,9 +157,10 @@ class Task:
 
 class Capture:
     """Serialize callbacks from native threads. Reject incomplete corrections."""
-    def __init__(self, task, cancelled):
+    def __init__(self, task, cancelled, *, streaming=False):
         self.publisher = task.publisher
-        self.transcript = Transcript(int(task.uid))
+        self.transcript = Transcript(int(task.uid), continuous=streaming)
+        self.frame_limit = 2304 if streaming else 512
         self.cancelled = cancelled
         self.connected = Event()
         self.failed = Event()
@@ -170,7 +175,7 @@ class Capture:
         with self.lock:
             self.frames += 1
             try:
-                if self.frames > 512:
+                if self.frames > self.frame_limit:
                     raise ValueError()
                 previous = self.transcript.final()
                 self.transcript.push(payload)
@@ -233,12 +238,16 @@ class Capture:
         tail = None
         tail_frames = 0
         last_voice = 0
+        # Once speech resumes, even a previously final caption is only
+        # a prefix. A lost or incomplete continuation must veto that prefix.
+        needed_segment = 0
         next_frame = time.monotonic()
         while True:
             self.check()
             with self.lock:
                 text = self.transcript.text()
                 final = self.transcript.final()
+                segment = self.transcript.segments
                 updated = self.updated
             if text and text != sent:
                 partial(text)
@@ -263,7 +272,8 @@ class Capture:
                     tail = now
                 # Never use an interim caption as a fallback. Allow a short
                 # interval for corrections, without waiting for Agent teardown.
-                if final and now >= max(tail + .1, updated + .06, last_voice + .45):
+                if (final and segment >= needed_segment
+                        and now >= max(tail + .1, updated + .06, last_voice + .45)):
                     with self.lock:
                         self.check()
                         if self.transcript.final() == final and self.updated == updated:
@@ -276,20 +286,19 @@ class Capture:
 
             backlog = len(pending) > 5 * size
             # Only the checked end marker and an empty PCM buffer permit
-            # synthetic silence. Queue up to 640 ms for VAD promptly rather
-            # than making the player wait for real-time playback of silence.
+            # synthetic silence. Queue enough to close the last segment
+            # without making the player wait through real-time silence.
             # Then resume the normal clock if ASR is still processing.
             if tail is not None:
                 tail_frames += 1
-            catch_up = backlog or 1 <= tail_frames <= 32
+            catch_up = backlog or 1 <= tail_frames <= TAIL_FRAMES
             frame = pending[:size]
             del pending[:size]
             if preroll:
                 preroll -= 1
-            # Speech after a finalized segment could be a veto or correction.
             if frame and audioop.rms(frame, 2) > 300:
                 if final:
-                    return ""
+                    needed_segment = segment + 1
                 last_voice = now
             if connection.push_audio_pcm_data(frame.ljust(size, b"\0"), 16000, 1) != 0:
                 raise Unavailable()
@@ -313,7 +322,7 @@ def _connected(cancelled, streaming):
             channel, uid, 120, 120)
 
     task = Task(sign, os.environ)
-    capture = Capture(task, cancelled)
+    capture = Capture(task, cancelled, streaming=streaming)
 
     class Events(IRTCConnectionObserver, IRTCLocalUserObserver):
         def on_connected(self, *args):

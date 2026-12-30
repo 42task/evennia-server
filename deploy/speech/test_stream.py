@@ -3,7 +3,7 @@ import json
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 from websockets.sync.client import connect
@@ -139,7 +139,7 @@ class StreamTests(unittest.TestCase):
             ([PCM, '{"type":"end","bytes":3072.0}'], 400),
             ([PCM, '{"type":"end","bytes":3072,"actions":[]}'], 400),
             ([PCM, '{"type":"start","token":""}'], 400),
-            ([bytes(32400)] * 20 + [b"\x01\x02"], 413),
+            ([bytes(32000)] * 90 + [bytes(8002)], 413),
         ]:
             with self.connect() as ws:
                 self.start(ws)
@@ -159,10 +159,44 @@ class StreamTests(unittest.TestCase):
         self.idle()
         with self.connect() as ws:
             self.start(ws)
-            for _ in range(20):
-                ws.send(bytes(32400))
-            finish(ws, 648000)
+            for _ in range(90):
+                ws.send(bytes(32000))
+            ws.send(bytes(8000))
+            finish(ws, 2_888_000)
             self.assertEqual(receive(ws)["type"], "final")
+
+    def test_silent_pcm_keeps_proxy_alive_without_repeating_or_erasing_captions(self):
+        # One second per PCM message on a deterministic clock. At second 25
+        # the recognizer emits a partial and then goes quiet again.
+        now = 0
+        beats = []
+        ws = Mock(state=stream.State.OPEN)
+        ws.ping.side_effect = lambda: beats.append(now)
+
+        def receive_frame(timeout):
+            nonlocal now
+            now += 1
+            if now == 25:
+                turn.partial("爬")
+            if now <= 90:
+                return bytes(32000)
+            if now == 91:
+                return '{"type":"end","bytes":2880000}'
+            turn.done.set()
+            raise TimeoutError
+
+        ws.recv.side_effect = receive_frame
+        with patch.object(stream, "monotonic", lambda: now):
+            turn = stream.Turn(ws)
+            turn.result = {"type": "error", "status": 422}
+            turn.relay()
+        self.assertEqual(beats, [20, 45, 65, 85])
+        self.assertEqual([json.loads(c.args[0]) for c in ws.send.call_args_list], [
+            {"type": "partial", "transcript": "爬"},
+            {"type": "error", "status": 422},
+        ])
+        self.assertEqual(turn.deadline, 91 + 25)
+        self.assertEqual((stream.IDLE, stream.RECORD), (5, 95))
 
     def test_close_wakes_reader_without_releasing_ticket_early(self):
         waiting = threading.Event()
@@ -210,9 +244,11 @@ class StreamTests(unittest.TestCase):
 
     def test_early_or_ambiguous_transcripts_never_return_commands(self):
         for text in ("爬树", "", ValueError("mixed turns")):
+            returned = threading.Event()
+
             def premature(read, cancelled, partial):
-                if text != "爬树":
-                    recognize(read, cancelled, partial)
+                read(1)
+                returned.set()
                 if isinstance(text, Exception):
                     raise text
                 return text
@@ -220,10 +256,34 @@ class StreamTests(unittest.TestCase):
             self.asr.side_effect = premature
             with self.connect() as ws:
                 self.start(ws)
-                if text != "爬树":
-                    ws.send(PCM)
-                    finish(ws)
+                ws.send(PCM)
+                self.assertTrue(returned.wait(1))
+                with self.assertRaises(TimeoutError):
+                    ws.recv(timeout=.1)
+                with self.assertRaises(server.Reject) as busy:
+                    self.ticket()
+                self.assertEqual(busy.exception.code, 429)
+                ws.send(PCM)
+                finish(ws, 2 * len(PCM))
                 self.assertEqual(receive(ws), {"type": "error", "status": 422})
+            self.idle()
+        self.match.assert_not_called()
+
+    def test_early_rejection_still_checks_end_size_timeout_and_cancellation(self):
+        self.asr.side_effect = lambda read, cancelled, partial: ""
+        for reason in ("bytes", "idle", "close"):
+            with patch.object(stream, "IDLE", .25), self.connect() as ws:
+                self.start(ws)
+                ws.send(PCM)
+                with self.assertRaises(TimeoutError):
+                    ws.recv(timeout=.08)
+                if reason == "bytes":
+                    finish(ws, len(PCM) + 2)
+                    self.assertEqual(receive(ws), {"type": "error", "status": 400})
+                elif reason == "idle":
+                    self.assertEqual(receive(ws), {"type": "error", "status": 408})
+                else:
+                    ws.close()
             self.idle()
         self.match.assert_not_called()
 
