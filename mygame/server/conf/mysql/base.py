@@ -1,5 +1,7 @@
 """Preserve Evennia's 1024-character external receiver on utf8mb4."""
 
+from time import monotonic
+
 from django.db.backends.ddl_references import Columns
 from django.db.backends.mysql.base import DatabaseWrapper as MySQLWrapper
 from django.db.backends.mysql.schema import DatabaseSchemaEditor
@@ -19,3 +21,17 @@ class EvenniaSchemaEditor(DatabaseSchemaEditor):
 
 class DatabaseWrapper(MySQLWrapper):
     SchemaEditorClass = EvenniaSchemaEditor
+    _last_check = 0.0
+
+    def close_if_health_check_failed(self):
+        # Twisted's Portal and Server don't get Django's HTTP request signals
+        # that normally re-arm CONN_HEALTH_CHECKS. Check before the next
+        # cursor or transaction, never reconnect mid-transaction or retry SQL.
+        if self.connection is not None:
+            if self.in_atomic_block or not self.autocommit:
+                return
+            now = monotonic()
+            if self.errors_occurred or now - self._last_check >= 10:
+                self.health_check_done = False
+                self._last_check = now
+        super().close_if_health_check_failed()
