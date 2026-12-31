@@ -18,7 +18,7 @@ import subprocess
 import time
 import wave
 
-from websockets.exceptions import WebSocketException
+from websockets.exceptions import InvalidStatus, WebSocketException
 from websockets.sync.client import connect
 
 from verify_glasses import Player, gather_glasses, local_port, post
@@ -259,6 +259,9 @@ def verify(port, game):
         check(fresh != ticket, "重复签发语音票据")
         verify_stream(port, audio, ticket, fresh)
         turn(fresh, (401,))
+        # WAV and WS share nginx's 2/s, burst=6 bucket. The preceding
+        # authorization and replay probes can fill the entire burst.
+        time.sleep(3.5)
         # The same fixture now runs under the server-execution contract.
         # No /send by the glasses: the Portal must deliver the actual world effect.
         direct = request(port, "/mud/mini/speech", b'{"mode":"world"}', (200,), {
@@ -294,6 +297,8 @@ if __name__ == "__main__":
         verify(port, args.disposable_game)
     except RuntimeError as exc:
         raise SystemExit(f"语音验证失败，{exc}") from None
+    except InvalidStatus as exc:
+        raise SystemExit(f"语音验证失败，流式连接 HTTP {exc.response.status_code}") from None
     except (OSError, http.client.HTTPException, WebSocketException, subprocess.SubprocessError,
             ValueError, KeyError, TypeError) as exc:
         raise SystemExit(f"语音验证失败，连接或数据异常（{type(exc).__name__}）") from None
