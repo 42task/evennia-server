@@ -233,6 +233,10 @@ def main():
         f"{protocol}://{base.netloc}/mud/ws", origin=f"{base.scheme}://{base.netloc}",
         subprotocols=["v1.evennia.com"], proxy=None, open_timeout=10, close_timeout=3,
     ) as ws:
+        cookies = ws.response.headers.get_all("Set-Cookie")
+        if not any(c.startswith("mud_sessionid=") and "HttpOnly" in c and "Secure" in c
+                   and "Path=/mud/" in c for c in cookies):
+            raise RuntimeError("游戏握手没有返回受保护的浏览器会话")
         if ws.subprotocol != "v1.evennia.com":
             raise RuntimeError("未协商 Evennia WebSocket 协议")
         expect(ws, "风暴海崖·古堡之谜")

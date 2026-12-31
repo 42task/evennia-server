@@ -6,14 +6,20 @@ The main web/urls.py includes these routes for all urls starting with `webclient
 
 """
 
+from django.http import HttpResponse
 from django.urls import path
 
 from evennia.web.webclient.urls import urlpatterns as evennia_webclient_urlpatterns
 
+def browser_session(request):
+    """Run the existing session middleware on the private WebSocket hop."""
+    return HttpResponse(status=204)
+
+
 # add patterns here
 urlpatterns = [
-    # path("url-pattern", imported_python_view),
-    # path("url-pattern", imported_python_view),
+    path("session/", browser_session),
+    path("session/", browser_session),
 ]
 
 # read by Django

@@ -1,7 +1,7 @@
 **
 !deploy/
 !deploy/webproxy/
-!deploy/webproxy/nginx.conf
+!deploy/webproxy/*.conf
 !deploy/webproxy/connection.js
 !deploy/webproxy/package*.json
 !deploy/webproxy/vendor.mjs

@@ -25,7 +25,7 @@ ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 DJANGO_SETTINGS_MODULE=server.c
 WORKDIR /opt/evennia/mygame
 COPY --from=py_build /runtime/ /usr/local/
 COPY --from=mud_assets /assets/vendor/ /opt/evennia/deploy/webproxy/vendor/
-COPY deploy/webproxy/nginx.conf deploy/webproxy/connection.js /opt/evennia/deploy/webproxy/
+COPY deploy/webproxy/*.conf deploy/webproxy/connection.js /opt/evennia/deploy/webproxy/
 COPY deploy/runtime/*.py /opt/evennia/deploy/runtime/
 COPY --from=speech_build /build/vendor/ /opt/evennia/deploy/vendor/
 COPY deploy/speech/*.py /opt/evennia/deploy/speech/
@@ -39,6 +39,7 @@ RUN test ! -e server/conf/secret_settings.py && test ! -e server/evennia.db3 && 
     touch server/conf/secret_settings.py && \
     mkdir -p server/.static server/logs && chown 10001:10001 server server/.static server/logs
 USER 10001:10001
+RUN --network=none python /opt/evennia/deploy/runtime/build_web.py
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=8s --start-period=180s --retries=3 CMD ["python", "/opt/evennia/deploy/runtime/healthcheck.py"]
 ENTRYPOINT ["python", "/opt/evennia/deploy/runtime/entrypoint.py"]

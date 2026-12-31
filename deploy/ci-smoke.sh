@@ -7,6 +7,9 @@ python=${PYTHON:-python3}
 # Keep the existing 13-player glasses check on a single line by default.
 capacity=${STORM_TEST_LINE_CAPACITY:-30}
 node --test deploy/webproxy/connection.test.mjs
+docker run --rm -i --network none --platform linux/amd64 --entrypoint python \
+  --read-only --tmpfs /tmp:rw,noexec,nosuid,size=8m --cap-drop ALL \
+  "$image" -B - < deploy/test_public.py
 PYTHONPATH=deploy "$python" -B -m unittest discover -s deploy/speech -p 'test_*.py'
 docker run --rm --network none --platform linux/amd64 --entrypoint python \
   -e DJANGO_SETTINGS_MODULE=evennia.settings_default \
