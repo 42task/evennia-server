@@ -1,5 +1,6 @@
 """Preserve Evennia's 1024-character external receiver on utf8mb4."""
 
+import os
 from time import monotonic
 
 from django.db.backends.ddl_references import Columns
@@ -22,6 +23,21 @@ class EvenniaSchemaEditor(DatabaseSchemaEditor):
 class DatabaseWrapper(MySQLWrapper):
     SchemaEditorClass = EvenniaSchemaEditor
     _last_check = 0.0
+
+    def get_connection_params(self):
+        params = super().get_connection_params()
+        if os.environ.get("WORLD_NODE"):
+            params.update(multi_statements=False, read_timeout=12, write_timeout=8)
+        return params
+
+    def create_cursor(self, name=None):
+        if os.environ.get("WORLD_NODE"):
+            from .fence import FencedCursor
+
+            if not os.environ.get("WORLD_EPOCH"):
+                raise RuntimeError("Automatic world requires a write lease")
+            return FencedCursor(self.connection.cursor())
+        return super().create_cursor(name)
 
     def close_if_health_check_failed(self):
         # Twisted's Portal and Server don't get Django's HTTP request signals

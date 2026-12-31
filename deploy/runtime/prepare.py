@@ -1,5 +1,6 @@
 """Prepare the dedicated MySQL database before starting either Evennia process."""
 
+import os
 import secrets
 import subprocess
 import sys
@@ -38,7 +39,16 @@ def prepare():
     import evennia
 
     owner = claim_database()
-    call_command("migrate", interactive=False)
+    if os.environ.get("WORLD_NODE"):
+        from django.db.migrations.executor import MigrationExecutor
+
+        executor = MigrationExecutor(connection)
+        if executor.migration_plan(executor.loader.graph.leaf_nodes()):
+            raise RuntimeError("Schema upgrade requires offline maintenance")
+    else:
+        if "stormcliff_world_lease" in connection.introspection.table_names():
+            raise RuntimeError("HA database refuses legacy unfenced startup")
+        call_command("migrate", interactive=False)
     evennia._init()
     from evennia.accounts.models import AccountDB
     from evennia.server.models import ServerConfig

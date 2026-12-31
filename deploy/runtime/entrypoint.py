@@ -60,12 +60,24 @@ def stop(children):
             process.wait()
 
 
+def lease_fresh():
+    if not os.environ.get("WORLD_NODE"):
+        return True
+    try:
+        epoch, stamp = Path("/tmp/world_lease").read_text().split()
+        return epoch == os.environ["WORLD_EPOCH"] and 0 <= time.monotonic() - float(stamp) < 16
+    except (OSError, KeyError, ValueError):
+        return False
+
+
 def supervise(children):
     prepare = Path(__file__).with_name("prepare.py")
     children["prepare"] = start(sys.executable, prepare)
     while children["prepare"].poll() is None and not STOPPING:
+        if not lease_fresh():
+            return 1
         time.sleep(0.2)
-    if STOPPING:
+    if STOPPING or not lease_fresh():
         return 0
     if children.pop("prepare").returncode:
         return 1
@@ -86,6 +98,8 @@ def supervise(children):
     deadline = time.monotonic() + 90
     next_speech_start = 0
     while not STOPPING:
+        if not lease_fresh():
+            return 1
         # Optional speech failures must not disconnect players or restart the game.
         if os.environ.get("STORM_SPEECH") == "1":
             worker = children.get("speech")
