@@ -9,7 +9,7 @@ import json
 import re
 from dataclasses import dataclass, field
 
-from speech.text import _time, _valid_text
+from speech.text import STREAM_TEXT_LIMIT, _time, _valid_text
 
 
 _MAX_JSON = 16384
@@ -58,6 +58,7 @@ class Transcript:
             raise ValueError("invalid uid")
         self.uid = uid
         self.continuous = continuous
+        self.limit = STREAM_TEXT_LIMIT if continuous else 160
         self.segments = 0
         self._prefix = ""
         self._pending: dict[bytes, _Message] = {}
@@ -124,7 +125,7 @@ class Transcript:
             return
         turn, stream = message.get("turn_id"), message.get("stream_id")
         text, final = message.get("text"), message.get("final")
-        if not (_time(turn) and _time(stream) and _valid_text(text) and type(final) is bool):
+        if not (_time(turn) and _time(stream) and _valid_text(text, self.limit) and type(final) is bool):
             raise ValueError
         # A provider turn is a VAD segment, not a button release. Only a
         # complete predecessor can be appended, never an interim hypothesis.
@@ -139,7 +140,7 @@ class Transcript:
             self._final = False
         if self._final and (not final or self._text != text):
             raise Ambiguous()
-        if not _valid_text(self._prefix + text):
+        if not _valid_text(self._prefix + text, self.limit):
             raise Ambiguous()
         self._key = (turn, stream)
         self._text, self._final = text, final

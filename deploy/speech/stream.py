@@ -11,7 +11,7 @@ from websockets.protocol import State
 from websockets.sync.server import serve as listen
 
 from speech import provider
-from speech.text import _valid_text, classify
+from speech.text import STREAM_TEXT_LIMIT, _valid_text, classify, result_fields
 
 
 FRAME_LIMIT = 32768
@@ -91,7 +91,7 @@ class Turn:
         return chunk
 
     def partial(self, text):
-        if _valid_text(text) and text.strip() and not self.cancelled():
+        if _valid_text(text, STREAM_TEXT_LIMIT) and text.strip() and not self.cancelled():
             self.caption = text
 
     def recognize(self, grants, ticket):
@@ -110,7 +110,7 @@ class Turn:
                 return
             if self.cancelled():
                 return
-            if not self.drained or not _valid_text(text) or not text.strip():
+            if not self.drained or not _valid_text(text, STREAM_TEXT_LIMIT) or not text.strip():
                 # VAD can finish during a pause while the player is still
                 # holding the button. Reject the result irrevocably, but keep
                 # reading until the byte-checked end marker or cancellation.
@@ -121,7 +121,7 @@ class Turn:
                 return
             command = classify(text, ticket.actions) if ticket.mode == "world" else ""
             if not self.cancelled():
-                self.result = {"type": "final", "transcript": text, "command": command}
+                self.result = {"type": "final", **result_fields(text, command)}
         except Exception:
             # A classifier failure doesn't indicate a speech provider outage.
             pass

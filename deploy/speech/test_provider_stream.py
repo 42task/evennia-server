@@ -111,6 +111,25 @@ class LiveTests(TestCase):
         self.caption("爬树", True)
         self.assertEqual(self.run_stream([b"xy" * 1600, b""]), "")
 
+    def test_final_read_only_question_tolerates_noisy_release_after_revision_window(self):
+        def chunks():
+            self.caption("我。", True)
+            yield bytes(3200)
+            self.caption("是谁？", True, turn=2)
+            yield b"xy" * 1600
+            yield b""
+        self.assertEqual(self.run_stream(chunks()), "我。是谁？")
+        self.assertGreaterEqual(self.now, 11.65)
+
+    def test_new_partial_after_complete_question_still_prevents_readback(self):
+        def chunks():
+            self.caption("我在哪？", True)
+            yield b"xy" * 1600
+            self.caption("不用了", turn=2)
+            yield bytes(3200)
+            yield b""
+        self.assertEqual(self.run_stream(chunks()), "")
+
     def test_stream_survives_long_pause_and_new_caption_until_release(self):
         def chunks():
             self.caption("我", True)

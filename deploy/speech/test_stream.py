@@ -42,6 +42,45 @@ class StreamTests(unittest.TestCase):
         self.addCleanup(thread.join, 2)
         self.addCleanup(service.shutdown)
 
+    def test_full_length_stream_keeps_revisable_captions_and_all_pcm_until_release(self):
+        prefix = "风吹过树梢，雨打在身上。" * 50
+        def listen(read, cancelled, partial):
+            for index in range(90):
+                if read(2) != bytes([index]) * 32000:
+                    raise ValueError
+                if index == 0:
+                    partial("风")
+                if index == 60:
+                    partial(prefix + "我在那")
+                if index == 89:
+                    partial(prefix + "我在哪")
+            return prefix + "我在哪？" if read(2) == b"" else ""
+
+        self.asr.side_effect = listen
+        self.match.return_value = "查询地点"
+        with self.connect() as ws:
+            self.start(ws)
+            updates = {0: "风", 60: prefix + "我在那", 89: prefix + "我在哪"}
+            for index in range(90):
+                ws.send(bytes([index]) * 32000)
+                if index in updates:
+                    self.assertEqual(receive(ws), {"type": "partial", "transcript": updates[index]})
+                    self.match.assert_not_called()
+            finish(ws, 2880000)
+            self.assertEqual(receive(ws), {"type": "final", "transcript": prefix + "我在哪？",
+                                           "command": "", "query": "location"})
+            self.match.assert_called_once()
+
+    def test_identity_query_is_separate_from_authorized_game_actions(self):
+        self.asr.side_effect = lambda read, cancelled, partial: recognize(read, cancelled, partial) and "我是谁"
+        self.match.return_value = "查询角色"
+        with self.connect() as ws:
+            self.start(ws)
+            ws.send(PCM)
+            finish(ws)
+            self.assertEqual(receive(ws), {"type": "final", "transcript": "我是谁",
+                                           "command": "", "query": "identity"})
+
     def ticket(self, mode="world", subject="a"):
         return self.grants.prepare({"subject": subject * 64, "mode": mode,
                                     "actions": ["爬树"] if mode == "world" else []})["token"]

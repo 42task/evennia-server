@@ -71,7 +71,7 @@ class AgentTranscriptTests(unittest.TestCase):
         self.assertEqual((t.text(), t.final()), ("", ""))
 
     def test_continuous_speech_never_discards_veto_or_reuses_positive_prefix(self):
-        for invalid in (message(turn_id=4), message(text="另一个定稿"), message(turn_id=3, text="人"*160)):
+        for invalid in (message(turn_id=4), message(text="另一个定稿"), message(turn_id=3, text="人"*2047)):
             t = Transcript(42, continuous=True)
             t.push(message())
             with self.assertRaises(ValueError):
@@ -82,6 +82,22 @@ class AgentTranscriptTests(unittest.TestCase):
         t.push(message(turn_id=3, text="不爬了"))
         self.assertEqual(t.final(), "爬树不爬了")
         t.push(message(turn_id=4, text=""))
+        self.assertEqual(t.final(), "")
+
+    def test_long_press_revisions_accumulate_without_cutting_off_a_late_veto(self):
+        t = Transcript(42, continuous=True)
+        t.push(message(text="爬树"))
+        for turn in range(3, 33):
+            t.push(message(turn_id=turn, text="风", final=False))
+            self.assertEqual(t.final(), "")
+            t.push(message(turn_id=turn, text="风雨交加，远处的灯光在树林间若隐若现。"))
+        t.push(message(turn_id=33, text="算了，别爬了。"))
+        self.assertEqual(t.final(), "爬树" + "风雨交加，远处的灯光在树林间若隐若现。" * 30 + "算了，别爬了。")
+        t = Transcript(42, continuous=True)
+        t.push(message(text="🏮" * 1024))
+        self.assertEqual(t.final(), "🏮" * 1024)
+        with self.assertRaises(ValueError):
+            t.push(message(turn_id=3, text="停"))
         self.assertEqual(t.final(), "")
 
     def test_interleaved_out_of_order_fragments_and_duplicates(self):

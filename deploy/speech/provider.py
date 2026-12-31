@@ -14,6 +14,7 @@ import time
 from speech import reply
 from speech.audio import decode
 from speech.agent_transcript import Ambiguous, Transcript
+from speech.text import exact_readback
 
 BASE = "/cn/api/conversational-ai-agent/v2/projects/"
 COMPLETIONS = "https://g.4mr.cn/mud/speech/agent/completions"
@@ -160,7 +161,8 @@ class Capture:
     def __init__(self, task, cancelled, *, streaming=False):
         self.publisher = task.publisher
         self.transcript = Transcript(int(task.uid), continuous=streaming)
-        self.frame_limit = 2304 if streaming else 512
+        # Long, frequently revised captions can span multiple RTC packets.
+        self.frame_limit = 16384 if streaming else 512
         self.cancelled = cancelled
         self.connected = Event()
         self.failed = Event()
@@ -272,7 +274,13 @@ class Capture:
                     tail = now
                 # Never use an interim caption as a fallback. Allow a short
                 # interval for corrections, without waiting for Agent teardown.
-                if (final and segment >= needed_segment
+                # A noisy release can cross the energy threshold even after
+                # the provider finalized a complete identity/location query.
+                # Allow a full VAD tail for a revision. Never rescue interim
+                # captions, actions, speech drafts, or a lone prefix.
+                readback = (final and segment < needed_segment and now >= tail + 1.65
+                            and exact_readback(final))
+                if (final and (segment >= needed_segment or readback)
                         and now >= max(tail + .1, updated + .06, last_voice + .45)):
                     with self.lock:
                         self.check()

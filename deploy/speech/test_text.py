@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from speech.text import classify
+from speech.text import classify, result_fields
 
 
 class TestClassifier(unittest.TestCase):
@@ -37,6 +37,19 @@ class TestClassifier(unittest.TestCase):
                 self.assertEqual(classify(text, ["爬树", "读 木牌", "踏上吊桥"]), "")
         self.https.assert_not_called()
 
+    def test_long_press_matching_sees_the_entire_turn_including_tail_veto(self):
+        context = "山风有些大，头顶的阴云压得很低，远处似乎藏着微弱的光。" * 18
+        phrase = context + "我想借这棵老树登高望远。"
+        self.assertEqual(classify(phrase, ["爬树"]), "爬树")
+        self.assertEqual(json.loads(self.client.request.call_args.args[2])["messages"][-1]["content"], phrase)
+        self.assertEqual(classify(context + "我在哪？", ["爬树"]), "查询地点")
+        self.assertEqual(classify(context + "我是谁？", ["爬树"]), "查询角色")
+        self.assertEqual(classify(context + "我在哪？算了。", ["爬树"]), "")
+        self.assertEqual(classify("对大家说" + context + "我是谁？", ["爬树"]), "")
+        for suffix in ("算了，别爬了", "我不想走", "对大家说你好", "我的密码", "然后过桥"):
+            self.assertEqual(classify(phrase + suffix, ["爬树"]), "")
+        self.https.assert_called_once()
+
     def test_current_actions_only_and_polite_request(self):
         self.response.read.return_value = self.reply("读 木牌")
         choices = ["读 木牌", "爬树", "重新开始", "读 木牌", "看", "掌柜 你好", "说 你好", "确认发言"]
@@ -56,6 +69,54 @@ class TestClassifier(unittest.TestCase):
         self.assertEqual(message, {"role": "user", "content": "能不能帮我看看木牌"})
         self.assertNotIn("mock-key", raw.decode())
         self.client.close.assert_called_once()
+
+    def test_natural_queries_only_offer_read_only_choices(self):
+        for phrase, choice in (
+            ("我是谁？", "查询角色"), ("这次冒险我扮演的是什么角色", "查询角色"),
+            ("能告诉我身处何地吗", "查询地点"), ("眼下有哪些选择？", "列出行动"),
+            ("我还有多少血？", "状态"), ("我随身带着些什么东西", "背包"),
+            ("还有哪些人在线？", "在线"), ("那块牌子上写的什么？", "读 木牌"),
+        ):
+            with self.subTest(phrase=phrase):
+                self.response.read.return_value = self.reply(choice)
+                self.assertEqual(classify(phrase, ["爬树", "读 木牌"]), choice)
+                prompt, message = json.loads(self.client.request.call_args.args[2])["messages"]
+                self.assertEqual(message["content"], phrase)
+                self.assertNotIn("爬树", prompt["content"])
+                self.response.read.return_value = self.reply("爬树")
+                fallback = {"我是谁？": "查询角色", "那块牌子上写的什么？": "读 木牌"}.get(phrase, "")
+                self.assertEqual(classify(phrase, ["爬树", "读 木牌"]), fallback)
+        self.response.read.return_value = self.reply("读 木牌")
+        self.assertEqual(classify("牌子上写了什么", ["爬树"]), "")
+        self.assertEqual(result_fields("我是谁", "查询角色"),
+                         {"transcript": "我是谁", "command": "", "query": "identity"})
+
+    def test_spoken_factual_questions_survive_a_model_timeout_without_submitting_actions(self):
+        self.client.request.side_effect = TimeoutError()
+        for phrase, expected in (("我身处何地呀？", "查询地点"), ("我是谁", "查询角色"),
+                                 ("我现在在什么地方？", "查询地点"), ("我是谁然后上桥", ""),
+                                 ("我身处何地，帮我上桥", "")):
+            self.assertEqual(classify(phrase, ["踏上吊桥"]), expected)
+
+    def test_sign_fallback_never_guesses_an_unavailable_or_compound_action(self):
+        self.client.request.side_effect = TimeoutError()
+        for text in ("这块木牌上写了什么字？", "路牌的内容是什么", "牌子上刻着啥呢"):
+            self.assertEqual(classify(text, ["读 木牌"]), "读 木牌")
+            self.assertEqual(classify(text, ["看 古井"]), "")
+        for text in ("牌子上写了什么，然后上桥", "木牌的内容是什么，爬树", "别读牌子上的字"):
+            self.assertEqual(classify(text, ["读 木牌", "爬树"]), "")
+
+    def test_private_and_cancelled_questions_stay_local(self):
+        for text in ("对大家说我是谁", "问掌柜我叫什么", "我叫什么然后去爬树", "我的身份验证码",
+                     "我的角色和密码", "我的姓名和地址", "我是谁，算了", "我的身份，确认发言",
+                     "背包里的地址", "状态和真实姓名", "我还有多少血然后爬树", "这个牌子上写的是什么"):
+            self.assertEqual(classify(text, ["爬树"]), "")
+        self.https.assert_not_called()
+
+    def test_action_paraphrase_uses_minimax_and_current_commands(self):
+        self.assertEqual(classify("借这棵老树登高望远。", ["爬树"]), "爬树")
+        self.client.request.assert_called_once()
+        self.assertEqual(classify("找个高处望望远方。", ["进店"]), "")
 
     def test_model_is_not_an_authority(self):
         for command in ("说 大家好", "掌柜 今晚有房吗", "按按钮", "移动 红根 上", "重新开始", "看。", None,

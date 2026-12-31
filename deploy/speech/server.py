@@ -12,7 +12,7 @@ import time
 
 from speech import provider, reply
 from speech.audio import MAX_BYTES
-from speech.text import classify
+from speech.text import classify, result_fields
 
 
 class Reject(Exception):
@@ -147,7 +147,7 @@ class Handler(BaseHTTPRequestHandler):
             if self.cancelled() or not transcript:
                 raise Reject(422)
             command = classify(transcript, ticket.actions) if ticket.mode == "world" else ""
-            return {"transcript": transcript, "command": command}
+            return result_fields(transcript, command)
         finally:
             grants.finish(ticket, failed)
 
