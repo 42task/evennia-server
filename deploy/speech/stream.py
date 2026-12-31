@@ -10,8 +10,9 @@ from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 from websockets.sync.server import serve as listen
 
-from speech import provider
-from speech.text import STREAM_TEXT_LIMIT, _valid_text, classify, result_fields
+from speech import dispatch, provider
+from speech.matcher import classify
+from speech.text import STREAM_TEXT_LIMIT, _valid_text, result_fields
 
 
 FRAME_LIMIT = 32768
@@ -119,7 +120,8 @@ class Turn:
                 while not self.drained and not self.cancelled():
                     self.read(.1)
                 return
-            command = classify(text, ticket.actions) if ticket.mode == "world" else ""
+            options = {"storytelling": True} if ticket.dispatch else {}
+            command = classify(text, ticket.actions, **options) if ticket.mode == "world" else ""
             if not self.cancelled():
                 self.result = {"type": "final", **result_fields(text, command)}
         except Exception:
@@ -153,7 +155,7 @@ class Turn:
         except queue.Full:
             raise Reject(429) from None
 
-    def relay(self):
+    def relay(self, ticket):
         sent = ""
         last_output = monotonic()
         while True:
@@ -175,6 +177,10 @@ class Turn:
                     continue
             if self.done.is_set():
                 if not self.cancelled():
+                    # Only commit after the socket owner has checked for a
+                    # queued cancellation, duplicate end or trailing audio.
+                    if not dispatch.submit(ticket, self.result, self.cancelled):
+                        raise Reject(409)
                     _send(self.ws, **self.result)
                 return
             caption = self.caption
@@ -207,7 +213,7 @@ def _handle(ws, grants):
         grants.finish(ticket)
         raise
     try:
-        turn.relay()
+        turn.relay(ticket)
     finally:
         turn.stop()
 

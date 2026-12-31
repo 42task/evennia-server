@@ -33,10 +33,16 @@ class TestSpeechTicket(TestCase):
         self.eye = self.glasses()
         self.worker.reset_mock()
 
-    def post(self, route, token, data):
+    def post(self, route, token, data, *, direct=False, forwarded=True, host="127.0.0.1"):
         req = Mock(finished=False, _disconnected=False, postpath=[route.encode()],
                    content=BytesIO(json.dumps(data).encode()), notifyFinish=Mock(return_value=Deferred()))
-        req.getHeader.side_effect = {"authorization": "Bearer " + token, "x-forwarded-for": "127.0.0.1"}.get
+        headers = {"authorization": "Bearer " + token}
+        if forwarded:
+            headers["x-forwarded-for"] = "127.0.0.1"
+        if direct:
+            headers["x-coast-speech"] = "server-v1"
+        req.getClientAddress.return_value.host = host
+        req.getHeader.side_effect = headers.get
         self.resource.render_POST(req)
         return req
 
@@ -50,6 +56,15 @@ class TestSpeechTicket(TestCase):
 
     def ticket(self, mode="control", eye=None):
         return self.post("speech", (eye or self.eye).token, {"mode": mode})
+
+    def grant(self):
+        req = self.post("speech", self.eye.token, {"mode": "world"}, direct=True)
+        self.assertEqual(self.check(req, 200), {"token": TICKET})
+        body = json.loads(self.client.request.call_args.kwargs["body"])
+        return body["dispatch"]
+
+    def callback(self, dispatch, command="爬树", **options):
+        return self.post("speech-action", dispatch, {"command": command}, forwarded=False, **options)
 
     def check(self, request, status):
         request.setResponseCode.assert_called_once_with(status)
@@ -188,3 +203,103 @@ class TestSpeechTicket(TestCase):
         self.check(self.post("send", self.eye.token, {"text": "看"}), 200)
         self.clock.advance(30)
         self.check(self.ticket(), 200)
+
+    def test_server_dispatch_is_private_opt_in_and_single_use(self):
+        self.eye.send_glasses_room('{"place":"风暴海崖","actions":["爬树"]}')
+        self.check(self.post("speech", self.eye.token, {"mode": "control"}, direct=True), 200)
+        self.assertNotIn("dispatch", json.loads(self.client.request.call_args.kwargs["body"]))
+        dispatch = self.grant()
+        self.assertRegex(dispatch, "^[a-f0-9]{64}$")
+        self.assertNotIn(dispatch, (DEVICE, SUBJECT, self.eye.token, TICKET))
+        self.assertNotIn(dispatch, str(self.eye.get_sync_data()))
+        self.assertNotIn(dispatch, str(self.eye.messages))
+        self.check(self.callback(self.eye.token), 409)
+        self.check(self.callback(TICKET), 409)
+        self.check(self.callback(dispatch, host="192.0.2.1"), 403)
+        self.check(self.post("speech-action", dispatch, {"command": "爬树"}), 403)
+        self.resource.handler.data_in.assert_not_called()
+        self.eye.send_glasses_room('{"place":"风暴海崖","actions":["爬树"],"hp":19}')
+        self.assertEqual(self.check(self.callback(dispatch), 200), {"ok": True})
+        self.check(self.callback(dispatch), 409)
+        self.resource.handler.data_in.assert_called_once_with(self.eye, text="爬树")
+        self.assertFalse(self.resource.dispatches)
+
+    def test_dispatch_never_permits_unavailable_chat_or_confirmation_actions(self):
+        self.eye.send_glasses_room('{"actions":["爬树","离开教学","重新开始","结束旅程","返回大厅"]}')
+        for command in ("进店", "说 你好", "掌柜 你好", "结束旅程", "返回大厅", "离开教学", "重新开始",
+                        "爬树\n", "爬树；进店", ["爬树"], None):
+            with self.subTest(command=command):
+                dispatch = self.grant()
+                self.check(self.callback(dispatch, command), 403)
+                self.check(self.callback(dispatch), 409)
+        dispatch = self.grant()
+        self.check(self.post("speech-action", dispatch, {"command": "爬树", "text": "进店"}, forwarded=False), 400)
+        self.check(self.callback(dispatch), 409)
+        self.resource.handler.data_in.assert_not_called()
+
+    def test_dispatch_uses_normal_limiter_and_invalidates_on_manual_action(self):
+        self.eye.send_glasses_room('{"actions":["爬树"]}')
+        dispatch = self.grant()
+        self.check(self.post("send", self.eye.token, {"text": "爬树"}), 200)
+        self.check(self.callback(dispatch), 409)
+        for command in ("状态", "在线", "看", "背包"):
+            self.check(self.callback(self.grant(), command), 200)
+        dispatch = self.grant()
+        self.check(self.callback(dispatch), 429)
+        self.clock.advance(2)
+        self.check(self.callback(dispatch), 409)
+        self.assertEqual(self.resource.handler.data_in.call_count, 5)
+
+    def test_dispatch_revoked_by_any_transition_even_back_to_same_room(self):
+        room = dict(place="海崖", voiceRoom="sc_" + "0"*32, players=[], actions=["爬树"])
+        self.eye.send_glasses_room(json.dumps(room))
+        for packet in (dict(room, place="老树"), dict(room, voiceRoom="sc_" + "1"*32),
+                       dict(room, actions=["爬树", "看 古井"]), {}):
+            dispatch = self.grant()
+            self.eye.send_glasses_room(json.dumps(packet))
+            self.eye.send_glasses_room(json.dumps(room))
+            self.check(self.callback(dispatch), 409)
+        first, second = self.grant(), self.grant()
+        self.check(self.callback(first), 409)
+        self.check(self.ticket(), 200)
+        self.check(self.callback(second), 409)
+        self.resource.handler.data_in.assert_not_called()
+
+    def test_dispatch_does_not_outlive_ticket_turn_or_player(self):
+        self.eye.send_glasses_room('{"actions":["爬树"]}')
+        expired = self.grant()
+        for _ in range(3):
+            self.clock.advance(60)
+            self.eye.refresh()
+        self.check(self.callback(expired), 409)
+        revoked = self.grant()
+        self.eye.suid = "d"*64
+        self.check(self.callback(revoked), 409)
+        closed = self.grant()
+        self.eye.close()
+        self.assertFalse(self.resource.dispatches)
+        self.check(self.callback(closed), 409)
+        self.resource.handler.data_in.assert_not_called()
+
+    def test_only_successfully_delivered_ticket_enables_dispatch(self):
+        self.eye.send_glasses_room('{"actions":["爬树"]}')
+        for event in ("room", "abort", "timeout", "failed"):
+            pending = Deferred()
+            self.worker.side_effect = lambda *a, **kw: pending
+            request = self.post("speech", self.eye.token, {"mode": "world"}, direct=True)
+            dispatch = self.worker.call_args.kwargs["dispatch"]
+            self.check(self.callback(dispatch), 409)
+            if event == "room":
+                self.eye.send_glasses_room('{"actions":["进店"]}')
+                self.eye.send_glasses_room('{"actions":["爬树"]}')
+            elif event == "abort":
+                request.notifyFinish.return_value.errback(ConnectionError())
+            elif event == "timeout":
+                self.clock.advance(portal.SPEECH_DEADLINE)
+            pending.callback(None if event == "failed" else TICKET)
+            if event == "abort":
+                request.write.assert_not_called()
+            else:
+                self.check(request, 409 if event == "room" else 503)
+            self.check(self.callback(dispatch), 409)
+        self.resource.handler.data_in.assert_not_called()

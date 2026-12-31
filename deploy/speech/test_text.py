@@ -1,4 +1,4 @@
-"""Offline coverage of game actions and the MiniMax privacy boundary."""
+"""Offline coverage of game actions and the DeepSeek privacy boundary."""
 
 import json
 import os
@@ -10,7 +10,7 @@ from speech.text import classify, result_fields
 
 class TestClassifier(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch.dict(os.environ, {"MINIMAX_API_KEY": "mock-key"}, clear=True))
+        self.enterContext(patch.dict(os.environ, {"DEEPSEEK_API_KEY": "mock-key"}, clear=True))
         self.https = self.enterContext(patch("speech.text.http.client.HTTPSConnection"))
         self.client = self.https.return_value
         self.response = self.client.getresponse.return_value
@@ -18,8 +18,9 @@ class TestClassifier(unittest.TestCase):
         self.response.read.return_value = self.reply("爬树")
 
     @staticmethod
-    def reply(content, **fields):
-        return json.dumps({"choices": [{"message": {"content": content}}], **fields}).encode()
+    def reply(content, reason="stop", **fields):
+        choice = {"message": {"content": content}, "finish_reason": reason}
+        return json.dumps({"choices": [choice], **fields}).encode()
 
     def test_local_and_private_input_never_leaves_service(self):
         for text in (
@@ -54,13 +55,15 @@ class TestClassifier(unittest.TestCase):
         self.response.read.return_value = self.reply("读 木牌")
         choices = ["读 木牌", "爬树", "重新开始", "读 木牌", "看", "掌柜 你好", "说 你好", "确认发言"]
         self.assertEqual(classify("能不能帮我看看木牌", choices), "读 木牌")
-        self.https.assert_called_once_with("api.minimax.cn", timeout=5)
+        self.https.assert_called_once_with("api.deepseek.com", timeout=5)
         self.client.request.assert_called_once()
         method, path, raw, headers = self.client.request.call_args.args
-        self.assertEqual((method, path), ("POST", "/v1/chat/completions"))
+        self.assertEqual((method, path), ("POST", "/chat/completions"))
         self.assertEqual(headers["Authorization"], "Bearer mock-key")
         data = json.loads(raw)
-        self.assertEqual(data["model"], "MiniMax-M3")
+        self.assertEqual(data["model"], "deepseek-flash")
+        self.assertEqual(data["max_tokens"], 32)
+        self.assertEqual(data["temperature"], 0)
         self.assertFalse(data["stream"])
         self.assertEqual(data["thinking"]["type"], "disabled")
         prompt, message = data["messages"]
@@ -113,7 +116,7 @@ class TestClassifier(unittest.TestCase):
             self.assertEqual(classify(text, ["爬树"]), "")
         self.https.assert_not_called()
 
-    def test_action_paraphrase_uses_minimax_and_current_commands(self):
+    def test_action_paraphrase_uses_deepseek_and_current_commands(self):
         self.assertEqual(classify("借这棵老树登高望远。", ["爬树"]), "爬树")
         self.client.request.assert_called_once()
         self.assertEqual(classify("找个高处望望远方。", ["进店"]), "")
@@ -126,38 +129,50 @@ class TestClassifier(unittest.TestCase):
                 expected = command if command == "移动 红根 左" else ""
                 self.assertEqual(classify("推一下红色的根，往左边。", ["移动 红根 左"]), expected)
 
-    def test_paraphrases_and_alternate_model(self):
-        os.environ["MINIMAX_MODEL"] = "mock-model"
+    def test_paraphrase_and_semantic_hint(self):
         self.response.read.return_value = self.reply("取武器")
         self.assertEqual(classify("我想从桶里拿把剑。", ["取武器", "看 武器桶"]), "取武器")
         data = json.loads(self.client.request.call_args.args[2])
-        self.assertEqual(data["model"], "mock-model")
-        self.assertNotIn("thinking", data)
-        self.assertEqual(data["reasoning_effort"], "low")
+        self.assertIn("aliases 只列举常见说法", data["messages"][0]["content"])
+        self.assertEqual(len(data["messages"]), 2)
 
     def test_model_errors_and_redirects_do_not_retry_or_leak(self):
         for status, response in (
             (307, self.reply("爬树")), (401, b"private error"), (502, b"private error"),
-            (200, self.reply("爬树", base_resp={"status_code": 1008})),
+            (200, self.reply("爬树", reason="length")), (200, self.reply("爬树", reason="content_filter")),
+            (200, self.reply("爬树", choices=[{}, {}])),
             (200, self.reply("爬树", error={"message": "private error"})),
             (200, b"{}"), (200, b"\xff"), (200, b"[]"), (200, b" " * 65536 + self.reply("爬树")),
         ):
             self.client.reset_mock()
             self.response.status = status
             self.response.read.return_value = response
-            self.assertEqual(classify("爬上老树", ["爬树"]), "")
+            with self.assertLogs("speech.text", level="WARNING") as logs:
+                self.assertEqual(classify("借这棵老树登高望远", ["爬树"]), "")
+            for private in ("mock-key", "老树", "private error"):
+                self.assertNotIn(private, str(logs.output))
             self.client.request.assert_called_once()
             self.client.close.assert_called_once()
         self.client.request.side_effect = TimeoutError("private error")
-        self.assertEqual(classify("爬上老树", ["爬树"]), "")
+        with self.assertLogs("speech.text", level="WARNING") as logs:
+            self.assertEqual(classify("借这棵老树登高望远", ["爬树"]), "")
+        self.assertNotIn("private error", str(logs.output))
 
     def test_no_key_no_request(self):
-        del os.environ["MINIMAX_API_KEY"]
-        self.assertEqual(classify("爬树", ["爬树"]), "")
+        del os.environ["DEEPSEEK_API_KEY"]
+        self.assertEqual(classify("借大树登高望远", ["爬树"]), "")
+        self.https.assert_not_called()
+
+    def test_paid_requests_paused(self):
+        for limit in ("0", "000", "-1", "invalid"):
+            os.environ["DEEPSEEK_DAILY_LIMIT"] = limit
+            self.assertEqual(classify("借大树登高望远", ["爬树"]), "")
+            self.assertEqual(classify("我还有多少血？", ["爬树"]), "")
+            self.assertEqual(classify("爬到大树上去。", ["爬树"]), "爬树")
         self.https.assert_not_called()
 
     def test_direct_requests_work_without_a_model(self):
-        del os.environ["MINIMAX_API_KEY"]
+        del os.environ["DEEPSEEK_API_KEY"]
         menu = ["读 木牌", "看 古井", "爬树", "踏上吊桥", "进店"]
         for text, expected in (
             ("我想爬上那棵老树。", "爬树"), ("爬上那棵老树", "爬树"),
@@ -187,3 +202,39 @@ class TestClassifier(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(classify(text, menu), "")
         self.https.assert_not_called()
+
+    def test_climb_in_the_current_room_only(self):
+        for spoken in ("爬到大树上去。", "爬到那棵大树上去", "我要爬上大树", "请帮我爬到树上去吧"):
+            self.assertEqual(classify(spoken, ["读 木牌", "爬树"]), "爬树")
+            self.assertEqual(classify(spoken, ["读 木牌"]), "")
+        for spoken in ("不要爬到大树上去", "爬到大树上去？", "爬到大树上去读木牌", "爬到大树上去，算了",
+                       "问掌柜怎么爬到大树上去", "对大家说爬到大树上去", "走进客栈，爬到大树上去"):
+            self.assertEqual(classify(spoken, ["读 木牌", "爬树", "进店"]), "")
+        self.https.assert_not_called()
+
+    def test_narration_is_private_and_exclusive_to_supported_clients(self):
+        line = "海鸥听了直摇头，今晚只肯驮你去灯塔顶。"
+        phrase = "我想骑着海鸥飞到月亮上。"
+        self.response.read.return_value = self.reply("旁白：" + line)
+        choice = classify(phrase, ["爬树"], storytelling=True)
+        self.assertEqual(result_fields(phrase, choice), {"transcript": phrase, "command": "", "narration": line})
+        self.client.request.assert_called_once()
+        self.assertEqual(classify("给古井戴顶帽子", ["爬树"]), "")
+        for response in ("旁白：爬树", "旁白：说 大家好。", "旁白：海鸥来了。爬树。", "旁白：请说确认。",
+                         "旁白：" + "风"*48 + "。", "旁白：海鸥来了。\n爬树", "掌柜 你好", "无"):
+            self.response.read.return_value = self.reply(response)
+            self.assertEqual(classify(phrase, ["爬树"], storytelling=True), "")
+
+    def test_dispatch_preserves_glasses_guards(self):
+        for words, proposed in (("看看木牌", "上"), ("推红根向左", "移动 红根 右"),
+                                ("往高处看一看", "看"), ("先读木牌再爬树", "读 木牌"),
+                                ("爬到大树上去", "上")):
+            self.response.read.return_value = self.reply(proposed)
+            self.assertEqual(classify(words, ["上", "读 木牌", "移动 红根 右"], storytelling=True), "")
+        self.client.reset_mock()
+        for phrase in ("爬树", "爬到大树上去", "我要爬上大树"):
+            self.assertEqual(classify(phrase, ["爬树"], storytelling=True), "爬树")
+        for phrase in ("我刚才爬树了吗", "对大家说快爬树", "确认发言", "掌柜，帮我飞到月亮", "取消", "别爬树",
+                       "第二项", "重新开始", "我该去哪条路", "密码是爬树", "重复一遍", "爬到大树上去？"):
+            self.assertEqual(classify(phrase, ["爬树"], storytelling=True), "")
+        self.client.request.assert_not_called()

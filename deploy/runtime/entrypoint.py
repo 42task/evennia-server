@@ -24,16 +24,22 @@ def start(*command):
 
 
 def start_speech():
-    # Keep database credentials, login secrets and the NPC key out of the RTC process.
+    # The RTC process never receives NPC, database or game login credentials.
     deploy = Path(__file__).resolve().parent.parent
+    if str(deploy) not in sys.path:
+        sys.path.insert(0, str(deploy))
+    from speech import matcher
+
     env = {k: v for k, v in os.environ.items() if k in {
         "STORM_SPEECH", "STORM_SPEECH_DAILY_LIMIT", "AGORA_APP_ID", "AGORA_APP_CERTIFICATE",
-        "AGORA_CUSTOMER_ID", "AGORA_CUSTOMER_SECRET", "MINIMAX_API_KEY", "MINIMAX_MODEL",
+        "AGORA_CUSTOMER_ID", "AGORA_CUSTOMER_SECRET",
     }}
     env.update(PYTHONPATH=os.pathsep.join((str(deploy), str(deploy / "vendor"))), HOME="/tmp")
-    return subprocess.Popen([sys.executable, "-B", "-m", "speech.server"], env=env, cwd="/tmp",
-                            start_new_session=True, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    with matcher.channels() as fds:
+        env["SPEECH_MATCH_FDS"] = " ".join(map(str, fds))
+        return subprocess.Popen([sys.executable, "-B", "-m", "speech.server"], env=env, cwd="/tmp",
+                                pass_fds=fds, start_new_session=True, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def stop(children):

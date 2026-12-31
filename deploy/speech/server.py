@@ -10,9 +10,10 @@ import socket
 import threading
 import time
 
-from speech import provider, reply
+from speech import dispatch, provider, reply
 from speech.audio import MAX_BYTES
-from speech.text import classify, result_fields
+from speech.matcher import classify
+from speech.text import result_fields
 
 
 class Reject(Exception):
@@ -26,6 +27,7 @@ class Ticket:
     subject: str
     mode: str
     actions: list
+    dispatch: str | None = None
 
 
 class Grants:
@@ -49,9 +51,14 @@ class Grants:
             raise Reject(429)
 
     def prepare(self, payload):
-        if not isinstance(payload, dict) or payload.keys() != {"subject", "mode", "actions"}:
+        required = {"subject", "mode", "actions"}
+        if not isinstance(payload, dict) or payload.keys() not in (required, required | {"dispatch"}):
             raise Reject(400)
         subject, mode, actions = payload["subject"], payload["mode"], payload["actions"]
+        grant = payload.get("dispatch")
+        if "dispatch" in payload and (mode != "world" or not isinstance(grant, str)
+                                      or not re.fullmatch("[0-9a-f]{64}", grant)):
+            raise Reject(400)
         if (not isinstance(subject, str) or not re.fullmatch("[0-9a-f]{64}", subject)
                 or mode not in ("control", "world") or not isinstance(actions, list)
                 or (mode == "control" and actions) or len(actions) > 64
@@ -65,7 +72,7 @@ class Grants:
             if len(self.pending) >= 128:
                 raise Reject(429)
             token = secrets.token_hex(32)
-            self.pending[token] = Ticket(now + 60, subject, mode, actions)
+            self.pending[token] = Ticket(now + 60, subject, mode, actions, grant)
             return {"token": token}
 
     def consume(self, bearer):
@@ -146,8 +153,12 @@ class Handler(BaseHTTPRequestHandler):
                 raise Reject(503) from None
             if self.cancelled() or not transcript:
                 raise Reject(422)
-            command = classify(transcript, ticket.actions) if ticket.mode == "world" else ""
-            return result_fields(transcript, command)
+            options = {"storytelling": True} if ticket.dispatch else {}
+            command = classify(transcript, ticket.actions, **options) if ticket.mode == "world" else ""
+            result = result_fields(transcript, command)
+            if not dispatch.submit(ticket, result, self.cancelled):
+                raise Reject(409)
+            return result
         finally:
             grants.finish(ticket, failed)
 
@@ -202,7 +213,9 @@ class Server(ThreadingHTTPServer):
 
 
 if __name__ == "__main__":
-    from speech import stream
+    from speech import matcher, stream
+
+    matcher.connect()
 
     if os.environ.get("STORM_SPEECH") != "1" or not provider.ready():
         raise SystemExit(1)

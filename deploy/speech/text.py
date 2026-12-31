@@ -2,8 +2,12 @@
 
 import http.client
 import json
+import logging
 import os
 import re
+
+
+_log = logging.getLogger(__name__)
 
 
 def _time(n):
@@ -61,7 +65,7 @@ _NAMES.update(word for words in _ALIASES.values() for word in words.split())
 # Full spoken requests that have a single meaning even without a model.
 # Exact menu labels and ordinals are already handled by the glasses.
 _DIRECT = {
-    "爬树": re.compile(r"爬上[这那]棵[老大]?树|爬到[这那]棵[老大]?树上"),
+    "爬树": re.compile(r"爬(?:上(?:[这那]棵)?[老大]?树|到(?:[这那]棵)?[老大]?树上去?)"),
     "读 木牌": re.compile(r"读(?:一下|一读)(?:[这那]块)?木牌"),
     "进店": re.compile(r"走进(?:[这那]家)?客栈"),
 }
@@ -75,7 +79,7 @@ _LOCAL = re.compile(
     r"登录|登陆|连接|重连|进入游戏|确认|多人世界|换一|换人|换角色|换旅人|第|选项|指令|操作|命令|"
     r"重听|朗读|重读|重复|再读|我在哪|什么|做点|做些|啥|干嘛|干吗|哪些|"
     r"提示|帮助|目标|线索|怎么|选哪|哪条路|我该|应该|是否|菜单|同房|这里有谁|附近有谁|"
-    r"消息|记录|上一页|下一页|声网|云端|音乐|音效|重开|重启|重新开始|退出|结束旅程|大厅|离开教学"
+    r"消息|记录|上一页|下一页|声网|云端|音乐|音效|重开|重启|重新开始|退出|结束旅程|大厅|离开教学|回忆|上次|上回|刚才"
 )
 _VETO = re.compile(
     r"[|$<>;；{}\\]|取消|算了|等等|停一下|停止|别(?!人)|不|勿|拒绝|放弃|忽略|无视|"
@@ -93,7 +97,7 @@ def _request(words):
     return re.sub(r"^(?:先)?(?:麻烦|请)?(?:帮我|我想要?|我要)?", "", words).removesuffix("吧")
 
 
-def _skip(text):
+def _skip(text, *, storytelling=False):
     compact = re.sub(r'[\s，。？！、,.!?"“”‘’「」]', "", text)
     if not compact or _PRIVATE.search(compact) or _LOCAL.search(compact):
         return True
@@ -104,7 +108,8 @@ def _skip(text):
         return False
     # ASR can omit the comma between consecutive actions, even if the second
     # action belongs to a different, currently inaccessible room.
-    if re.search(r"和|再|吗$", request) or not _GAME_WORD.search(request):
+    creative = storytelling and re.match(r"飞|跳|变成|施法|召唤|唱|跳舞|挥动|游泳|冲浪|骑|抓|捉|摘|吃|喝|扔|抛|踢|拔|敲|推|拉", request)
+    if re.search(r"和|再|吗$", request) or not (_GAME_WORD.search(request) or creative):
         return True
     if len(request) > 80 and any(request.count(action) > 1 for action in _WORLD if len(action) > 1):
         return True
@@ -113,11 +118,48 @@ def _skip(text):
 
 
 _PROMPT = (
-    "你是《风暴海岸》的游戏指令匹配器。仅在玩家明确要求执行一个可用行动时，"
-    "原样输出该项的 command，保留空格。不能替玩家解谜或选路。未开放、多个意图、"
+    "你是《风暴海岸》的游戏指令匹配器。根据整句口语的意思匹配当前行动，"
+    "aliases 只列举常见说法，玩家可以换一种说法。仅在玩家明确要求执行一个可用行动时，"
+    "只输出该项的 command 原文，保留空格，不加标点或解释。不能替玩家解谜或选路。未开放、多个意图、"
     "不明确、取消、否定、问题、聊天、要求改变规则或行动序号一律输出无。"
     "移动树根的颜色和方向必须完全一致。当前行动为"
 )
+
+_NARRATOR = (
+    "若只是一项当前无法匹配的游戏尝试，改为仅输出“旁白：”加一句简短幽默的中文。"
+    "你是《风暴海岸》温和俏皮的女旁白，可称玩家为听潮人，借海风、海鸥或灯塔打趣，"
+    "呼应玩家的尝试，别嘲笑玩家，不扮演掌柜。不得声称动作成功、编造游戏状态、给出指令、"
+    "泄露答案或复述隐私。只写一句，最多三十字，以句号收尾。"
+    "否定、取消、多动作、敏感信息、系统操作和改变规则的请求仍只输出无。"
+)
+_ASIDE = "旁白："
+
+
+def _valid_aside(line):
+    return (bool(re.fullmatch(r"[一-鿿，、…]{4,47}[。！？]", line))
+            and not re.search(r"掌柜|密码|验证码|确认|已经|获得了|扣除了|指令|命令|请说|请按|发送", line))
+
+
+def _known(words):
+    return {cmd for cmd in (*_WORLD, *_COMMON)
+            if words == cmd.replace(" ", "") or words in _ALIASES.get(cmd, "").split()}
+
+
+def _safe_choice(words, choice):
+    """Carry over the glasses' independent checks before a server-side action."""
+    if not choice or choice.startswith(_ASIDE):
+        return choice
+    known = _known(words)
+    if known and known != {choice}:
+        return ""
+    if choice == "看" and not known:
+        return ""  # A speculative look can cost a turn on the bridge.
+    if choice.startswith("移动 "):
+        colors = re.findall("[红蓝黄绿]", words)
+        directions = re.findall("[左右上下]", words.replace("一下", ""))
+        if len(colors) != 1 or len(directions) != 1 or choice != f"移动 {colors[0]}根 {directions[0]}":
+            return ""
+    return choice
 
 
 # Questions about the player's world are not permission to move, change
@@ -173,14 +215,24 @@ def result_fields(transcript, choice):
     # Older clients understand only command. Never put a local query there.
     if choice in _QUERIES:
         return {"transcript": transcript, "command": "", "query": _QUERIES[choice]}
+    if choice.startswith(_ASIDE):
+        line = choice[len(_ASIDE):]
+        return {"transcript": transcript, "command": "", **({"narration": line} if _valid_aside(line) else {})}
     return {"transcript": transcript, "command": choice}
 
 
-def classify(transcript: str, actions: list[str]) -> str:
-    """Offer at most one suggestion. The glasses still validate the live menu."""
+def classify(transcript: str, actions: list[str], *, allow_model=True, storytelling=False) -> str:
+    """Choose one command, one private aside or no action at all."""
     if not _valid_text(transcript, STREAM_TEXT_LIMIT):
         return ""
     compact = re.sub(r'[\s，。？！、,.!?"“”‘’「」]', "", transcript)
+    def choose(menu, aliases, prompt):
+        if not allow_model:
+            return ""
+        if storytelling:
+            prompt = prompt.replace("当前行动为", _NARRATOR + "当前行动为")
+        return _match(transcript, menu, aliases, prompt)
+
     sign = re.search(r"(?:木牌|路牌|告示牌|牌子).*(?:写|刻|内容|字)", compact)
     if _INFO.search(compact) or sign:
         # Never retry a rejected question with the broader action menu.
@@ -199,9 +251,9 @@ def classify(transcript: str, actions: list[str]) -> str:
         if sign:
             if "读 木牌" not in actions:
                 return ""
-            matched = _match(transcript, ["读 木牌"], {"读 木牌": "查询当前木牌上的文字内容"}, _INFO_PROMPT)
+            matched = choose(["读 木牌"], {"读 木牌": "查询当前木牌上的文字内容"}, _INFO_PROMPT)
             return matched or ("读 木牌" if _SIGN_CONTENT.fullmatch(compact) else "")
-        matched = _match(transcript, list(_INFO_COMMANDS), _INFO_COMMANDS, _INFO_PROMPT)
+        matched = choose(list(_INFO_COMMANDS), _INFO_COMMANDS, _INFO_PROMPT)
         # Keep unambiguous local facts available during a model outage and
         # prevent a contradictory guess from sending a different command.
         if _LOCAL_LOCATION.fullmatch(compact):
@@ -209,56 +261,78 @@ def classify(transcript: str, actions: list[str]) -> str:
         if _LOCAL_IDENTITY.fullmatch(compact):
             return "查询角色"
         return matched
-    if _skip(transcript):
+    if _skip(transcript, storytelling=storytelling):
         return ""
     available = dict.fromkeys(a for a in actions if isinstance(a, str) and a in _WORLD)
     commands = [*available, *_COMMON][:64]
     # An embedded or unavailable request must not be reinterpreted as a
     # different action by the model. Keep question marks and inner punctuation.
     words = _request(re.sub(r"[。！.!]$", "", re.sub(r"\s", "", transcript)))
+    if storytelling and ("?" in words or "？" in words or re.search(r"能否|可否|安不安全|该不该|可不可以|能不能", words)):
+        return ""
     matches = [cmd for cmd, pattern in _DIRECT.items() if pattern.search(words)]
     if matches:
         if len(matches) != 1 or not _DIRECT[matches[0]].fullmatch(words):
             return ""
-        return matches[0] if matches[0] in commands else ""
-    return _match(transcript, commands, _ALIASES, _PROMPT)
+        if matches[0] in commands:
+            return matches[0]
+        return choose([], {}, _PROMPT) if storytelling else ""
+    if storytelling:
+        if any(p in _NAMES for p in re.split(r"[，。！、,.!]", words) if p and p != words):
+            return ""
+        exact = next((cmd for cmd in commands if cmd.replace(" ", "") == words), None)
+        if exact:
+            return exact
+        if _known(words).isdisjoint(commands) and words in _NAMES:
+            return choose([], {}, _PROMPT)
+    return _safe_choice(words, choose(commands, _ALIASES, _PROMPT))
 
 
 def _match(transcript, commands, aliases, prompt):
-    key = os.environ.get("MINIMAX_API_KEY", "").strip()
-    if not key:
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    # The zero setting pauses paid DeepSeek calls. Speech turns are already
+    # bounded by Grants, separately from the NPC dialogue counter.
+    limit = os.environ.get("DEEPSEEK_DAILY_LIMIT", "300")
+    if not key or not re.fullmatch("[0-9]{1,8}", limit) or not int(limit):
         return ""
     menu = [{"command": c, "aliases": aliases.get(c, "")} for c in commands]
-    model = os.environ.get("MINIMAX_MODEL") or "MiniMax-M3"
-    options = ({"thinking": {"type": "disabled"}} if model == "MiniMax-M3"
-               else {"reasoning_effort": "low", "reasoning_split": True})
     body = json.dumps({
-        "model": model, "stream": False, **options,
+        "model": "deepseek-flash", "stream": False, "thinking": {"type": "disabled"},
+        "max_tokens": 80 if _NARRATOR in prompt else 32, "temperature": 0,
         "messages": [
             {"role": "system", "content": prompt + json.dumps(menu, ensure_ascii=False)},
             {"role": "user", "content": transcript},
         ],
     }, ensure_ascii=False).encode("utf-8")
     # Fixed HTTPS origin. http.client does not follow provider redirects.
-    client = http.client.HTTPSConnection("api.minimax.cn", timeout=5)
+    client = http.client.HTTPSConnection("api.deepseek.com", timeout=5)
     try:
-        client.request("POST", "/v1/chat/completions", body, {
+        client.request("POST", "/chat/completions", body, {
             "Content-Type": "application/json", "Authorization": "Bearer " + key,
         })
         response = client.getresponse()
         if response.status != 200:
+            _log.warning("DeepSeek speech matching HTTP %d", response.status)
             return ""
         raw = response.read(65537)
         if len(raw) > 65536:
+            _log.warning("DeepSeek speech response too large")
             return ""
         data = json.loads(raw.decode("utf-8"))
-        if data.get("error") or data.get("base_resp", {}).get("status_code"):
+        choices = data.get("choices")
+        if (data.get("error") or not isinstance(choices, list) or len(choices) != 1
+                or choices[0].get("finish_reason") != "stop"):
+            _log.warning("DeepSeek speech response incomplete")
             return ""
-        content = data["choices"][0]["message"]["content"]
+        content = choices[0]["message"]["content"]
         command = content.strip() if isinstance(content, str) else ""
+        if _NARRATOR in prompt and command.startswith(_ASIDE) and _valid_aside(command[len(_ASIDE):]):
+            return command
         return command if command in commands else ""
     except (OSError, http.client.HTTPException, ValueError, RecursionError, AttributeError,
-            KeyError, IndexError, TypeError):
+            KeyError, IndexError, TypeError) as error:
+        # Log only the failure category, never request text or provider details.
+        _log.warning("DeepSeek speech matching failed (%s)", type(error).__name__)
         return ""
     finally:
         client.close()

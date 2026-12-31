@@ -53,7 +53,7 @@ def check_stack(game, port):
     fixture = Path(__file__).with_name("fixture_speech.py").read_text(encoding="utf-8")
     check(docker("exec", game, "cat", PROVIDER) == fixture.strip(), "语音服务未使用测试替身")
     configured = docker("exec", game, "python", "-IS", "-c",
-                        "import os; print(os.getenv('STORM_SPEECH') == '1' and not os.getenv('MINIMAX_API_KEY'))")
+                        "import os; print(os.getenv('STORM_SPEECH') == '1' and not os.getenv('DEEPSEEK_API_KEY'))")
     check(configured == "True", "请仅启用隔离语音服务，勿配置模型密钥")
 
 
@@ -188,7 +188,7 @@ print(bool(
     check(result.strip().splitlines()[-1:] == ["True"], "眼镜设备与账号身份记录不符")
 
 
-def verify_stream(port, audio, spent, fresh):
+def verify_stream(port, audio, spent, fresh, direct=False):
     url = f"ws://127.0.0.1:{port}/mud/speech/stream"
     with wave.open(BytesIO(audio), "rb") as clip:
         pcm = clip.readframes(clip.getnframes())
@@ -208,12 +208,13 @@ def verify_stream(port, audio, spent, fresh):
             expect(ws, {"type": "partial", "transcript": "我想爬上"}, "松手前未收到临时字幕")
             ws.send(pcm[3200:])
             ws.send(json.dumps({"type": "end", "bytes": len(pcm)}))
-            expect(ws, {"type": "final", "transcript": "我想爬上那棵老树。", "command": "爬树"},
+            fields = {"submitted": "爬树", "command": ""} if direct else {"command": "爬树"}
+            expect(ws, {"type": "final", "transcript": "我想爬上那棵老树。", **fields},
                    "流式最终转写或行动建议有误")
 
 
 def verify(port, game):
-    for path in ("/prepare", "/mud/speech/prepare", "/mud/mini/prepare"):
+    for path in ("/prepare", "/mud/speech/prepare", "/mud/mini/prepare", "/mud/mini/speech-action"):
         request(port, path, b"{}", (404,))
     request(port, "/mud/speech/agent/completions", b"{}", (401,),
             {"Authorization": "Bearer " + "0" * 48})
@@ -258,6 +259,18 @@ def verify(port, game):
         check(fresh != ticket, "重复签发语音票据")
         verify_stream(port, audio, ticket, fresh)
         turn(fresh, (401,))
+        # The same fixture now runs under the server-execution contract.
+        # No /send by the glasses: the Portal must deliver the actual world effect.
+        direct = request(port, "/mud/mini/speech", b'{"mode":"world"}', (200,), {
+            "Authorization": "Bearer " + eye.token, "Content-Type": "application/json",
+            "X-Coast-Speech": "server-v1",
+        })
+        check(set(direct) == {"token"}, "内部提交凭据不得出现在客户端")
+        verify_stream(port, audio, fresh, direct["token"], direct=True)
+        eye.hear("你牢牢记下了小路的起点", "服务端直接执行语音爬树")
+        eye.until(lambda: "北边小路" in eye.room["actions"], "语音动作没有更新场景")
+        turn(direct["token"], (401,))
+        print("已验证旧版建议、新版直接执行、游戏反馈及票据不可重用。", flush=True)
         eye.text.clear()
         eye.send("状态")
         eye.hear("生命", "语音请求后仍可正常执行游戏指令")

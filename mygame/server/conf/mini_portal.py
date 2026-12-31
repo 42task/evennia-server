@@ -33,6 +33,10 @@ ROOM_LIMIT = 16 * 1024
 RECHECK_SECONDS = 45
 SPEECH_WORKERS = 4
 SPEECH_DEADLINE = 2
+# One ticket can wait 60s, record 95s, then wait up to 25s for a final.
+SPEECH_DISPATCH_TTL = 60 + 95 + 25
+SPEECH_COMMON = ("看", "背包", "状态", "在线")
+SPEECH_MANUAL = ("离开教学", "重新开始", "返回大厅", "结束旅程", "帮助", "提示")
 
 
 class GuestLimit:
@@ -67,11 +71,13 @@ def _unique(pairs):
     return data
 
 
-def _prepare_speech(subject, mode, actions):
-    """Worker thread. Only a verified subject and the server's menu leave the Portal."""
+def _prepare_speech(subject, mode, actions, *, dispatch=None):
+    """Never forward the play token or device credential to the speech worker."""
     client = http.client.HTTPConnection("127.0.0.1", 4175, timeout=1.5)
     try:
         payload = {"subject": subject, "mode": mode, "actions": actions}
+        if dispatch is not None:
+            payload["dispatch"] = dispatch
         client.request("POST", "/prepare", body=json.dumps(payload).encode(),
                        headers={"Content-Type": "application/json"})
         response = client.getresponse()
@@ -122,6 +128,8 @@ class MiniSession(Session):
         self._voice_requests = deque()
         self._speech_actions = self._speech_request = self._speech_timer = None
         self._speech_requests = deque()
+        self._speech_place = self._dispatch = None
+        self._speech_revision = 0
         self.protocol_flags.update(NOCOLOR=True, SCREENWIDTH={0: 48})
         self.resource = resource
         self.login = login
@@ -189,6 +197,7 @@ class MiniSession(Session):
         self._guest_token = None
         self._voice_room = self._voice_uid = None
         self._speech_actions = None
+        self._discard_dispatch()
         self._finish_speech(409)
         self.flush(409)
         _reply(self.login, 503)
@@ -229,6 +238,7 @@ class MiniSession(Session):
             return _reply(request, 403)
         if self._guest and text.startswith("掌柜 "):
             return _reply(request, 403)
+        self._discard_dispatch()
         now = monotonic()
         while self.sent and self.sent[0] < now - 1:
             self.sent.popleft()
@@ -261,11 +271,7 @@ class MiniSession(Session):
 
     send_prompt = send_text
 
-    def send_glasses_room(self, text=None, *args, **kwargs):
-        # Invalidate old permissions before parsing. Hidden rooms have no voice
-        # channel but can still offer safe private actions such as 摸索.
-        self._voice_room = None
-        self._speech_actions = None
+    def _parse_room(self, text):
         if self.protocol_key != "rokid-glasses" or not isinstance(text, str) or len(text) > ROOM_LIMIT:
             return
         try:
@@ -277,14 +283,30 @@ class MiniSession(Session):
             # Reject escaped invalid Unicode and non-finite numbers before
             # they can make a queued response impossible to encode or parse.
             json.dumps(room, ensure_ascii=False, allow_nan=False).encode()
+            return room
         except (ValueError, RecursionError):
             return
-        if isinstance(room.get("players"), list) and valid_channel(room.get("voiceRoom")):
-            self._voice_room = room["voiceRoom"]
-        actions = room.get("actions")
+
+    def send_glasses_room(self, text=None, *args, **kwargs):
+        # Unrelated player and HP updates need not cancel a voice turn. A
+        # transition away and back must revoke it even with identical actions.
+        room = self._parse_room(text)
+        channel = actions = place = None
+        if room is not None:
+            place = room.get("place")
+            if isinstance(room.get("players"), list) and valid_channel(room.get("voiceRoom")):
+                channel = room["voiceRoom"]
+            actions = room.get("actions")
         if (isinstance(actions, list) and len(actions) <= 64
                 and all(allowed_glasses_command(a) and not a.startswith(("说 ", "掌柜 ")) for a in actions)):
-            self._speech_actions = tuple(actions)
+            actions = tuple(actions)
+        else:
+            actions = None
+        if (place, channel, actions) != (self._speech_place, self._voice_room, self._speech_actions):
+            self._discard_dispatch()
+        self._speech_place, self._voice_room, self._speech_actions = place, channel, actions
+        if room is None:
+            return
         self.sequence += 1
         self.messages.append({"id": self.sequence, "room": room})
         self.flush()
@@ -337,18 +359,24 @@ class MiniSession(Session):
                             or not self.resource.guest_speech.take(self.address)):
             return _reply(request, 429)
         self._speech_requests.append(now)
-        worker = threads.deferToThread(_prepare_speech, self.suid, mode, actions)
+        self._discard_dispatch()
+        revision = self._speech_revision
+        # Old glasses still submit commands themselves. Only a client that
+        # understands server receipts may opt in to a direct world action.
+        direct = mode == "world" and request.getHeader("x-coast-speech") == "server-v1"
+        options = {"dispatch": secrets.token_hex(32)} if direct else {}
+        worker = threads.deferToThread(_prepare_speech, self.suid, mode, actions, **options)
         workers.add(self)
         self._speech_request = request
         self._speech_timer = reactor.callLater(SPEECH_DEADLINE, self._finish_speech, 503)
         request.notifyFinish().addErrback(lambda _: self._abort_speech(request))
-        worker.addBoth(self._prepared, self.suid, mode, actions)
+        worker.addBoth(self._prepared, self.suid, mode, actions, revision, options.get("dispatch"))
 
     def _abort_speech(self, request):
         if self._speech_request is request:
             self._finish_speech(None)
 
-    def _prepared(self, result, subject, mode, actions):
+    def _prepared(self, result, subject, mode, actions, revision, dispatch):
         # A timeout or disconnected HTTP client cannot cancel a running thread.
         # Keep its slot occupied until it settles, and discard its late result.
         self.resource.speech_workers.discard(self)
@@ -357,12 +385,26 @@ class MiniSession(Session):
         if (self.resource.active.get(self.token) is not self or not self.logged_in
                 or not (self._device_authorization or self._guest) or self.suid != subject
                 or monotonic() - self.started >= 3600
+                or (dispatch and self._speech_revision != revision)
                 or (mode == "world" and self._speech_actions != actions)):
             return self._finish_speech(409)
         if not isinstance(result, str) or not re.fullmatch(r"[a-f0-9]{64}", result):
             return self._finish_speech(429 if result == 429 else 503)
+        if dispatch:
+            if result == dispatch or dispatch in self.resource.dispatches:
+                return self._finish_speech(503)
+            if self._speech_request.finished or self._speech_request._disconnected:
+                return self._finish_speech(None)
+            self._dispatch = dispatch
+            self.resource.dispatches[dispatch] = (self, subject, monotonic() + SPEECH_DISPATCH_TTL)
         self.refresh()
         self._finish_speech(200, {"token": result})
+
+    def _discard_dispatch(self):
+        self._speech_revision += 1
+        if self._dispatch:
+            self.resource.dispatches.pop(self._dispatch, None)
+            self._dispatch = None
 
     def _finish_speech(self, status, payload=None):
         _cancel(self._speech_timer)
@@ -386,6 +428,7 @@ class MiniResource(Resource):
         self.guest_creations = GuestLimit(3, 100)
         self.guest_speech = GuestLimit(8, 60)
         self.speech_workers = set()
+        self.dispatches = {}
         self.verifying = 0
         self.rechecks = DeferredSemaphore(4)
 
@@ -407,6 +450,8 @@ class MiniResource(Resource):
         first_guest = request.postpath == [b"guest"] and auth is None
         if not first_guest and not re.fullmatch(r"Bearer [a-f0-9]{64}", auth or ""):
             return _reply(request, 401)
+        if request.postpath == [b"speech-action"]:
+            return self._speech_action(request, auth[7:])
         if request.postpath not in ([b"login"], [b"glasses"], [b"guest"], [b"poll"], [b"send"],
                                     [b"voice"], [b"speech"], [b"close"]):
             return _reply(request, 404)
@@ -463,6 +508,39 @@ class MiniResource(Resource):
         if action == b"poll":
             return session.poll(request, data["after"])
         session.command(request, data["text"])
+
+    def _speech_action(self, request, dispatch):
+        # Local callback only. nginx does not route this path and always
+        # marks its proxied game requests with X-Forwarded-For.
+        if (request.getClientAddress().host != "127.0.0.1"
+                or request.getHeader("x-forwarded-for") is not None):
+            return _reply(request, 403)
+        # Consume before parsing or dispatch. Never retry an uncertain result.
+        grant = self.dispatches.pop(dispatch, None)
+        if not grant:
+            return _reply(request, 409)
+        session, subject, deadline = grant
+        session._dispatch = None
+        now = monotonic()
+        if (request.finished or request._disconnected or now >= deadline
+                or self.active.get(session.token) is not session or not session.logged_in
+                or session.login or session.protocol_key != "rokid-glasses"
+                or not (session._device_authorization or session._guest)
+                or session.suid != subject or now - session.started >= 3600
+                or session._speech_actions is None or environ.get("STORM_SPEECH") != "1"):
+            return _reply(request, 409)
+        body = request.content.read(513)
+        if len(body) > 512:
+            return _reply(request, 400)
+        data = json.loads(body, object_pairs_hook=_unique)
+        if not isinstance(data, dict) or set(data) != {"command"}:
+            return _reply(request, 400)
+        command = data["command"]
+        if (not allowed_glasses_command(command) or command.startswith(("说 ", "掌柜 "))
+                or command in SPEECH_MANUAL
+                or (command not in SPEECH_COMMON and command not in session._speech_actions)):
+            return _reply(request, 403)
+        session.command(request, command)
 
     def _guest_login(self, request, device, auth, traveler):
         if request.finished or request._disconnected:

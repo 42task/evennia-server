@@ -138,6 +138,44 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(pieces, [PCM, b"\x01\x02"])
         self.match.assert_called_once_with("我想爬上那棵老树", ["爬树"])
 
+    def test_server_action_ack_never_offers_a_command_for_replay(self):
+        for status in (200, 409):
+            token = self.grants.prepare({"subject": "a"*64, "mode": "world",
+                                         "actions": ["爬树"], "dispatch": "b"*64})["token"]
+            with patch("speech.dispatch.http.client.HTTPConnection") as http, self.connect() as ws:
+                reply = http.return_value.getresponse.return_value
+                reply.status, reply.read.return_value = status, b'{"ok":true}'
+                self.start(ws, token)
+                ws.send(PCM)
+                http.assert_not_called()
+                finish(ws)
+                response = receive(ws)
+                if status == 200:
+                    self.assertEqual(response, {"type": "final", "transcript": "我想爬上那棵老树",
+                                                "command": "", "submitted": "爬树"})
+                else:
+                    self.assertEqual(response, {"type": "error", "status": 409})
+                http.assert_called_once_with("127.0.0.1", 4001, timeout=2)
+                http.return_value.request.assert_called_once()
+                method, path, body, headers = http.return_value.request.call_args.args
+                self.assertEqual((method, path), ("POST", "/mini/speech-action"))
+                self.assertEqual(json.loads(body), {"command": "爬树"})
+                self.assertEqual(headers["Authorization"], "Bearer " + "b"*64)
+                self.assertNotIn("b"*64, str(response))
+
+    def test_narration_does_not_dispatch(self):
+        line = "连海鸥都听愣了。"
+        self.match.return_value = "旁白：" + line
+        token = self.grants.prepare({"subject": "a"*64, "mode": "world",
+                                     "actions": ["爬树"], "dispatch": "b"*64})["token"]
+        with patch("speech.dispatch.http.client.HTTPConnection") as http, self.connect() as ws:
+            self.start(ws, token)
+            ws.send(PCM)
+            finish(ws)
+            self.assertEqual(receive(ws), {"type": "final", "transcript": "我想爬上那棵老树",
+                                           "command": "", "narration": line})
+            http.assert_not_called()
+
     def test_no_client_selected_actions_or_other_start_fields(self):
         token = self.ticket()
         for message in [PCM, "[]", "bad", '{"type":"start","token":"","token":""}',
@@ -228,7 +266,7 @@ class StreamTests(unittest.TestCase):
         with patch.object(stream, "monotonic", lambda: now):
             turn = stream.Turn(ws)
             turn.result = {"type": "error", "status": 422}
-            turn.relay()
+            turn.relay(Mock(dispatch=None))
         self.assertEqual(beats, [20, 45, 65, 85])
         self.assertEqual([json.loads(c.args[0]) for c in ws.send.call_args_list], [
             {"type": "partial", "transcript": "爬"},
