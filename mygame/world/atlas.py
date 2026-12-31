@@ -3,23 +3,16 @@
 from collections.abc import Sequence
 
 from world.localize import LABELS
+from world.room_limits import REGION_OF
 
-# World definition numbers survive renames, sharding and party instance reuse.
-# Only permanent destinations are charted. Five tomb doors are transit triggers.
-ROOMS = (2, 3, 5, 9, 14, 17, 21, 23, 24, 27, 29, 31, 34, 40, 45, 48, 61, 64)
-_SHARED = {"limbo": 2, "tut#01": 3, "leaving tutorial": 5, "tut#05": 21,
-           "tut#06": 23, "tut#07": 24, "tut#08": 27, "tut#16": 64}
+ROOMS = tuple(sorted(REGION_OF))
 
 
 def room_number(room):
-    """Resolve a real room without trusting its display name or database ID."""
     from world.lines import place
 
-    if not room or "room" not in room._content_types:
-        return None
-    if where := place(room):
-        return where.number if where.number in ROOMS else None
-    return next((_SHARED[a.lower()] for a in room.aliases.all() if a.lower() in _SHARED), None)
+    where = place(room)
+    return where.number if where and where.number in REGION_OF else None
 
 
 def _visited(character):

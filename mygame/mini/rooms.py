@@ -5,6 +5,10 @@ policy too, so importing this module must not load Evennia or the ORM.
 import re
 from math import isfinite
 
+from mini.travelers import AVATARS, COLORS, IDENTITIES
+
+ROOM_LIMIT = 16 * 1024
+
 
 # MD5 identifies the exact bytes of a public, immutable 186 x 40 bitmap.
 # Use exact room names shared by instances. Unmapped rooms have no artwork.
@@ -28,12 +32,12 @@ _MOVES = tuple(
     for color in "红蓝黄绿"
     for direction in ("左右" if color in "红蓝" else "上下")
 )
-_COMMANDS = _EXITS.union(_MOVES, (
+_COMMANDS = _EXITS.union(_MOVES, ("衣色 " + color for color in COLORS), (
     "看", "状态", "背包", "在线", "帮助", "提示", "对话",
     "东", "西", "南", "北", "上", "下", "读 木牌", "看 古井", "爬树",
     "看 掌柜", "看 武器桶", "取武器", "看 石棺", "看 方尖碑",
     "摸索", "点燃 木片", "看 墙", "按按钮", "密道",
-    "格挡", "劈砍 幽灵", "刺击 幽灵",
+    "格挡", "劈砍 幽灵", "刺击 幽灵", "接替守夜", "分线", "放弃",
 ))
 
 
@@ -41,7 +45,7 @@ def allowed_glasses_command(text):
     """Gameplay, confirmed public speech or a private question for one NPC."""
     if not isinstance(text, str) or not 1 <= len(text) <= 123:
         return False
-    if text in _COMMANDS:
+    if text in _COMMANDS or re.fullmatch(r"换线 [1-9][0-9]{0,3}", text):
         return True
     if text.startswith("掌柜 "):
         words = text[3:]
@@ -108,25 +112,41 @@ def _actions(viewer, visible, armed):
     return list(dict.fromkeys(actions + exits))
 
 
+def _profile(character, viewer, viewer_party):
+    """Expose only public outfit fields, never biographies or party IDs."""
+    from world import parties
+
+    profile = {"name": _label(character, viewer)}
+    key = viewer_party if character == viewer else parties.party_id(character)
+    if key:
+        profile["partyColor"] = parties.color(key)
+        if character != viewer and key == viewer_party:
+            profile["teammate"] = True
+    if not key or character == viewer:
+        if (color := character.db.storm_color) in COLORS:
+            profile["color"] = color
+    if (avatar := character.db.storm_avatar) in AVATARS:
+        profile["avatar"] = avatar
+    if (identity := character.db.storm_identity) in IDENTITIES:
+        profile["identity"] = identity
+    return profile
+
+
 def glasses_room(viewer):
     """A read-only snapshot. Null players means the room is not visible."""
     from django.utils.crypto import salted_hmac
+    from world import parties
     from world.tutorial.objects import LightSource, TutorialWeapon
     from world.tutorial.rooms import BridgeRoom, DarkRoom
 
     room = viewer.location
+    viewer_party = parties.party_id(viewer)
     result = {
-        "name": _label(viewer, viewer),
+        **_profile(viewer, viewer, viewer_party),
         "place": _label(room, viewer) if room else "未知地点",
         "hp": _health(viewer.db.health), "maxHp": _health(viewer.db.health_max),
-        "players": None, "voiceRoom": None, "actions": [],
+        "players": None, "profiles": None, "voiceRoom": None, "actions": [],
     }
-    if avatar := viewer.db.storm_avatar:
-        result["avatar"] = avatar
-    if identity := viewer.db.storm_identity:
-        result["identity"] = identity
-    if color := viewer.db.storm_color:
-        result["color"] = color
     inventory = viewer.contents
     weapon = max((obj for obj in inventory if isinstance(obj, TutorialWeapon)),
                  key=lambda obj: bool(obj.db.magic), default=None)
@@ -149,11 +169,13 @@ def glasses_room(viewer):
     visible = room.filter_visible(room.contents_get(exclude=viewer), viewer)
     # Keep the payload bounded even on a crowded map. A character with multiple
     # sessions occupies one slot. No account name, ID or private profile is sent.
-    result["players"] = sorted(
-        _label(obj, viewer) for obj in visible
+    peers = (
+        _profile(obj, viewer, viewer_party) for obj in visible
         if "character" in obj._content_types and obj.has_account and obj.is_connected
         and obj.account != viewer.account and not obj.account.db_is_bot
-    )[:80]
+    )
+    result["profiles"] = sorted(peers, key=lambda p: p["name"])[:80]
+    result["players"] = [p["name"] for p in result["profiles"]]
     # Derive a channel name from the actual room, never its non-unique label.
     # Membership is still authorized separately by the Portal.
     if room.pk is not None:

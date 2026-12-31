@@ -568,7 +568,8 @@ class TeleportRoom(TutorialRoom):
                       coast_story=dict(kind="result", event="tomb", outcome="success" if success else "failure"))
         # The outer move is still in progress and will handle at_post_move once.
         if character.move_to(target, quiet=True, move_hooks=False, move_type="teleport"):
-            target.at_object_receive(character, self)
+            # The public destination may have overflowed to a different copy.
+            character.location.at_object_receive(character, self)
 
 
 class OutroRoom(TutorialRoom):

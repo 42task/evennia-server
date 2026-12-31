@@ -1,5 +1,6 @@
 """Names and appearances for Storm Coast characters."""
 
+import json
 from secrets import choice
 
 
@@ -35,14 +36,11 @@ _PORTRAITS = (
     ("plume", "毡帽上斜插着一根白羽"),
 )
 _HEADS = dict(_PORTRAITS)
-_ROLES = ("引航员", "守灯人", "采药人", "绘图师", "信使", "寻宝客")
-_DYES = ("朱红", "橙金", "松绿", "湖青", "海蓝", "藤紫", "蔷薇", "月白")
+AVATARS = tuple(_HEADS)
+IDENTITIES = ("引航员", "守灯人", "采药人", "绘图师", "信使", "寻宝客")
+# The Unity palette order also determines the outfit for an existing party UUID.
+COLORS = ("朱红", "橙金", "松绿", "湖青", "海蓝", "藤紫", "蔷薇", "月白")
 TRAVELER_FIELDS = frozenset(("name", "avatar", "identity", "color"))
-_CLOTHES = (
-    "身穿靛青短褂", "披着墨绿斗篷", "穿着洗得发白的蓝布衫", "披一领旧蓑衣",
-    "身穿月白长衫", "穿着棕色皮背心", "披着暗红披风", "穿一身黑色劲装",
-    "身穿竹青窄袖衫", "穿着铜扣灰呢外套",
-)
 _DETAILS = (
     "左眉尾有一道浅疤", "鼻梁上散着几颗雀斑", "笑起来有一对酒窝", "右眼下有颗小痣",
     "耳垂上坠着一枚银环", "颈间挂着一枚白贝壳", "手腕上系着五色绳", "腰间别着竹笛",
@@ -55,15 +53,33 @@ def random_name():
 
 
 def valid_traveler(data):
-    """Only accept complete combinations from the glasses' local generator."""
+    """Only accept complete combinations from the Unity and AIUI lobbies."""
     if (not isinstance(data, dict) or data.keys() != TRAVELER_FIELDS
             or not all(isinstance(value, str) for value in data.values())):
         return False
     name = data["name"]
     return (
         len(name) == 3 and name[0] in _SURNAMES and name[1:] in _GIVEN_NAMES
-        and data["avatar"] in _HEADS and data["identity"] in _ROLES and data["color"] in _DYES
+        and data["avatar"] in AVATARS and data["identity"] in IDENTITIES and data["color"] in COLORS
     )
+
+
+def unique_fields(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError
+    return data
+
+
+def lobby_profile(raw):
+    """The sole argument to coast_lobby is a JSON string, not a device identity."""
+    if not isinstance(raw, str) or len(raw) > 256:
+        return None
+    try:
+        profile = json.loads(raw, object_pairs_hook=unique_fields)
+    except ValueError:
+        return None
+    return profile if valid_traveler(profile) else None
 
 
 def selected_appearance(traveler):
@@ -72,6 +88,12 @@ def selected_appearance(traveler):
     return f"{head}，身穿{traveler['color']}色的衣服。{choice(_DETAILS)}。"
 
 
-def random_appearance():
-    avatar, head = choice(_PORTRAITS)
-    return avatar, f"{head}，{choice(_CLOTHES)}。{choice(_DETAILS)}。"
+def display_outfit(description, avatar, color):
+    """Recolour only our generated sentence. Never rewrite a custom biography."""
+    if avatar not in AVATARS or color not in COLORS or not description:
+        return description
+    outfit, _, detail = description.partition("。")
+    head = _HEADS[avatar]
+    if detail.removesuffix("。") in _DETAILS and outfit in (f"{head}，身穿{dye}色的衣服" for dye in COLORS):
+        return f"{head}，身穿{color}色的衣服。{detail}"
+    return description

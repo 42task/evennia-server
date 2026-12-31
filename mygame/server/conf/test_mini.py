@@ -21,6 +21,7 @@ from server.conf.serversession import ServerSession
 
 VOICE_ROOM = "sc_" + "c" * 32
 VOICE_ENV = {
+    "ROKID_VOICE_ROOM": "1",
     "AGORA_APP_ID": "a" * 32, "AGORA_APP_CERTIFICATE": "b" * 32,
     "AGORA_WHIP_BASE_URL": "https://ap-webrtc-whip.ap.sd-rtn.com",
 }
@@ -37,6 +38,13 @@ def issuer_reply(data):
 
 
 class TestWhip(SimpleTestCase):
+    def test_legacy_credentials_alone_never_enable_the_voice_room(self):
+        legacy = {key: value for key, value in VOICE_ENV.items() if key.startswith("AGORA_")}
+        for opt_in in (None, "", "0", "true", "yes", " 1"):
+            env = legacy if opt_in is None else {**legacy, "ROKID_VOICE_ROOM": opt_in}
+            with self.subTest(opt_in=opt_in), patch("server.conf.room_voice.environ", env):
+                self.assertIsNone(issue_voice(VOICE_ROOM, 12))
+
     @patch("server.conf.room_voice.environ", VOICE_ENV)
     @patch("server.conf.room_voice.time", lambda: 1700000000.567)
     def test_duplex_jwt_matches_yodaos_example(self):
@@ -516,6 +524,24 @@ class TestGlasses(SimpleTestCase):
         status(new, 403)
         session.close()
         status(new, 409)
+
+    def test_disabling_voice_prevents_renewal_but_preserves_the_text_session(self):
+        session = self.open_session()
+        session.send_glasses_room(json.dumps({"players": [], "voiceRoom": VOICE_ROOM}))
+        body = {"roomKey": VOICE_ROOM}
+        config = VOICE_ENV.copy()
+        with patch("server.conf.room_voice.environ", config):
+            self.post("voice", session.token, body).setResponseCode.assert_called_once_with(200)
+            del config["ROKID_VOICE_ROOM"]
+            denied = self.post("voice", session.token, body)
+            denied.setResponseCode.assert_called_once_with(503)
+            self.assertEqual(json.loads(denied.write.call_args.args[0]), {"error": {"status": 503}})
+            session.send_text("海崖集合")
+            poll = self.post("poll", session.token, {"after": 1})
+            self.assertEqual(json.loads(poll.write.call_args.args[0]),
+                             {"messages": [{"id": 2, "text": "海崖集合"}]})
+            config["ROKID_VOICE_ROOM"] = "1"
+            self.post("voice", session.token, body).setResponseCode.assert_called_once_with(200)
 
     def test_voice_unavailable_without_config_and_for_mini_or_device_bearers(self):
         body = {"roomKey": VOICE_ROOM}

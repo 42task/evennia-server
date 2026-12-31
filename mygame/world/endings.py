@@ -1,10 +1,8 @@
 """Per-account collection, awarded only on entry into a real epilogue.
 
-The character's tutorial tags and health are per journey. The account stores
-only ordered counts; text, artwork IDs and eligibility all come from the server.
+The account's ordered collection retains historical counts. A character's
+current ending is separate and lasts only for the visit that earned it.
 """
-
-from world.atlas import room_number
 
 CARDS = {
     "escape": ("携宝归航", False, "你携剑远航，古堡又亮起一盏孤灯。"),
@@ -17,8 +15,10 @@ VICTORY_TAG = "storm_guardian_defeated"
 
 
 def _in_adventure(character, location):
-    number = room_number(location)
-    return number is not None and number not in (2, 3, 5, 64) and character.db.health_max is not None
+    from world.lines import place
+
+    where = place(location)
+    return bool(where and where.region != "foyer" and character.db.health_max is not None)
 
 
 def mark_victory(attacker, room):
@@ -57,13 +57,19 @@ def _counts(account):
 
 
 def add_to_snapshot(character, snapshot):
-    """Only called for the owning authenticated WebSocket, never for peers."""
+    """Only called for the owning authenticated session, never for peers."""
     cards = []
-    for key, count in _counts(character.account).items():
+    counts = _counts(character.account)
+    for key, count in counts.items():
         title, good, description = CARDS[key]
         cards.append(dict(id=key, title=title, good=good, description=description, count=count))
     snapshot["endingCards"] = cards
     snapshot["endingTotal"] = sum(card["count"] for card in cards)
+    visit = character.ndb.storm_ending_visit
+    if visit:
+        room, key, is_new = visit
+        if character.location == room and key in counts:
+            snapshot["endingVisit"] = {"id": key, "new": is_new}
     snapshot["canGiveUp"] = _in_adventure(character, character.location)
     if "结束旅程" in snapshot["actions"] and watch_exit(character):
         snapshot["actions"].append(WATCH)
@@ -75,12 +81,15 @@ def award(character, source, destination, move_type):
     Re-login, line transfers, leaving the intro and re-entering an epilogue
     are not completions. Existing in-progress saves use the same unlocks.
     """
-    start, end = room_number(source), room_number(destination)
+    from world.lines import place
+
+    character.ndb.storm_ending_visit = None
+    start, end = place(source), place(destination)
     if not start or not end:
         return
-    if end == 5 and move_type == "give_up" and _in_adventure(character, source):
+    if end.number == 5 and move_type == "give_up" and _in_adventure(character, source):
         key = "farewell"
-    elif (start == 61 and end == 64 and move_type in ("traverse", "stand_watch")
+    elif (start.number == 61 and end.number == 64 and move_type in ("traverse", "stand_watch")
           and character.tags.has("rack_sarcophagus", category="tutorial_world")):
         if character.tags.has(VICTORY_TAG, category="tutorial_world"):
             key = "victor"
@@ -89,7 +98,10 @@ def award(character, source, destination, move_type):
     else:
         return
     counts = _counts(character.account)
-    count = counts.pop(key, 0) + 1
-    character.account.db.storm_ending_cards = {key: count, **counts}
+    is_new = key not in counts
+    if is_new:
+        character.account.db.storm_ending_cards = {key: 1, **counts}
+    # Replaying a known ending still runs its scene, without writing the album.
+    character.ndb.storm_ending_visit = (destination, key, is_new)
     title, _, description = CARDS[key]
     character.msg(f"结局「{title}」　{description}", coast_story=dict(kind="result", event="ending"))

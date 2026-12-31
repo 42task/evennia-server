@@ -14,8 +14,10 @@ from world.story_zh import STORY
 
 MARKER = "tutorial_zh_provisioned"
 
-# Include exits by their source room. The bridge, dungeon and epilogue are public.
+# Include exits by their source room. Existing coast and castle copies stay valid.
 _REGIONS = {
+    "foyer": {2, 3, 4, 5, 6, 7, 8, 10, 64, 66},
+    "passage": {21, 23, 24, 25, 26, 27, 28},
     "coast": {9, *range(11, 21), 22},
     "castle": {*range(29, 64), 65},
 }
@@ -26,7 +28,7 @@ def build_region(region, instance_key):
     from django.db import transaction
     from evennia import search_object
     from evennia.objects.models import ObjectDB
-    from world.tutorial.rooms import BridgeRoom, OutroRoom
+    from world.tutorial.rooms import BridgeRoom, OutroRoom, WeatherRoom
 
     if region not in _REGIONS or not isinstance(instance_key, str) or not instance_key.strip():
         raise ValueError("无效的分线或副本标识。")
@@ -34,6 +36,9 @@ def build_region(region, instance_key):
         if ObjectDB.objects.get_by_tag(instance_key, category="storm_region").exists():
             raise ValueError("分线或副本已经存在。")
         (bridge,) = search_object("tut#05", typeclass=BridgeRoom)
+        if region in ("foyer", "passage"):
+            (cliff,) = search_object("tut#02", typeclass=WeatherRoom)
+            return _build(bridge.home, region, instance_key, {9: cliff})
         anchors = {21: bridge}
         if region == "castle":
             (anchors[64],) = search_object("tut#16", typeclass=OutroRoom)
@@ -91,6 +96,9 @@ def _build(limbo, region=None, instance_key=None, anchors=None):
         return f"view:{check};traverse:{check}"
 
     fixed = "get:false()"
+    if region == "foyer":
+        from typeclasses.rooms import Room
+        add(2, Room)
     add(3, rooms.IntroRoom, "tut#01")
     add(4, rooms.TutorialStartExit, "tut", at=2, to=3)
     add(5, rooms.OutroRoom)
@@ -161,6 +169,8 @@ def _build(limbo, region=None, instance_key=None, anchors=None):
     add(64, rooms.OutroRoom, "end;tut#16", wracklist=["rack_barrel", "rack_sarcophagus"])
     link(65, 61, 64, "exit;end", gated("rack_sarcophagus"))
     link(66, 64, 2, "limbo;exit;back")
+    if region in ("foyer", "passage"):
+        return items
     if region == "coast":
         items[67] = create_innkeeper(items[17], **metadata(67))
         return items

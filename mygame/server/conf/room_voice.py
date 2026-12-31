@@ -35,6 +35,9 @@ def issue_voice(channel, uid):
     """Sign only server-chosen channels and numeric UIDs. Never call Agora here."""
     if not valid_channel(channel) or type(uid) is not int or not 1 <= uid <= MAX_UID:
         raise ValueError("Invalid voice session")
+    # Previously configured projects must opt in before any join or renewal.
+    if environ.get("ROKID_VOICE_ROOM") != "1":
+        return None
     app_id = environ.get("AGORA_APP_ID", "")
     certificate = environ.get("AGORA_APP_CERTIFICATE", "")
     origin = environ.get("AGORA_WHIP_BASE_URL", "")

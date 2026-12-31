@@ -7,7 +7,7 @@ from evennia.server.serversession import ServerSession as BaseServerSession
 from twisted.internet import reactor
 
 from world.story_metadata import annotate
-from mini.rooms import allowed_glasses_command, glasses_room
+from mini.rooms import ROOM_LIMIT, allowed_glasses_command, glasses_room
 
 
 MESSAGES = {
@@ -95,11 +95,17 @@ class ServerSession(BaseServerSession):
     _last_room = None
     coast_story_v = 0
     coast_links = False
+    lobby_profile = None
 
     def at_login(self, account):
         self.coast_story_v = 0
         self.coast_links = False
+        profile, self.lobby_profile = self.lobby_profile, None
         super().at_login(account)
+        if profile and self.protocol_key == "websocket":
+            from mini.accounts import apply_lobby_profile
+
+            apply_lobby_profile(account, account.db._last_puppet, profile)
 
     def at_sync(self):
         super().at_sync()
@@ -142,7 +148,20 @@ class ServerSession(BaseServerSession):
             self.sessionhandler.disconnect(self)
             return
         try:
-            packet = json.dumps(glasses_room(self.puppet), ensure_ascii=False, allow_nan=False)
+            from world.coast_board import add_line_info
+            from world.endings import add_to_snapshot
+
+            room = glasses_room(self.puppet)
+            if self.account and self.account == self.puppet.account:
+                if room["players"] is not None:
+                    add_line_info(self.puppet.location, room)
+                add_to_snapshot(self.puppet, room)
+            packet = json.dumps(room, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            if len(packet.encode("utf-8")) > ROOM_LIMIT:
+                # An unusually crowded room can exceed the Portal limit. Keep
+                # the complete original roster and actions ahead of optional art.
+                room.pop("profiles", None)
+                packet = json.dumps(room, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             if packet != self._last_room:
                 self.data_out(glasses_room=packet)
                 self._last_room = packet
@@ -156,6 +175,7 @@ class ServerSession(BaseServerSession):
         self._room_timer = reactor.callLater(2, self._publish_room)
 
     def at_disconnect(self, reason=None):
+        self.lobby_profile = None
         self.coast_story_v = 0
         self.coast_links = False
         if self._room_timer is not None and self._room_timer.active():

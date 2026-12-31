@@ -1,0 +1,162 @@
+# Portainer Stack evennia-node on B0 and B1. Start BOTH in standby.
+services:
+  world:
+    image: ${GAME_IMAGE:-hkccr.ccs.tencentyun.com/gdgeek/evennia-server:publish}
+    platform: linux/amd64
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 35s
+    mem_limit: 896m
+    cpus: "0.75"
+    pids_limit: 192
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    networks: [game]
+    environment:
+      WORLD_MODE: ${WORLD_MODE:-standby}
+      EVENNIA_DB_HOST: ${EVENNIA_DB_HOST:?required}
+      EVENNIA_DB_PASSWORD: ${EVENNIA_DB_PASSWORD:?required}
+      EVENNIA_SECRET_KEY: ${EVENNIA_SECRET_KEY:?required}
+      STORM_ROOM_CAPACITY: ${STORM_ROOM_CAPACITY:-5}
+      STORM_ROOM_CAPACITIES: "${STORM_ROOM_CAPACITIES:-}"
+      STORM_LINE_CAPACITY: ${STORM_LINE_CAPACITY:-30}
+      AGORA_APP_ID: ${AGORA_APP_ID:-}
+      AGORA_APP_CERTIFICATE: ${AGORA_APP_CERTIFICATE:-}
+      AGORA_CUSTOMER_ID: ${AGORA_CUSTOMER_ID:-}
+      AGORA_CUSTOMER_SECRET: ${AGORA_CUSTOMER_SECRET:-}
+      AGORA_WHIP_BASE_URL: ${AGORA_WHIP_BASE_URL:-}
+      ROKID_VOICE_ROOM: ${ROKID_VOICE_ROOM:-0}
+      STORM_SPEECH: ${STORM_SPEECH:-0}
+      STORM_SPEECH_DAILY_LIMIT: ${STORM_SPEECH_DAILY_LIMIT:-300}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_DAILY_LIMIT: ${DEEPSEEK_DAILY_LIMIT:-300}
+    # The original image takes a lock just for migrations. Also guard the
+    # whole lifetime. Promotion is manual and requires fencing the old host.
+    entrypoint:
+      - python
+      - -c
+      - |
+        import os, signal, subprocess, sys, time
+        from pathlib import Path
+        import MySQLdb
+        mode = os.environ['WORLD_MODE']
+        if mode not in ('active', 'standby'):
+            sys.exit('Invalid WORLD_MODE')
+        if len(os.environ['EVENNIA_SECRET_KEY']) < 50:
+            sys.exit('Invalid game configuration')
+        stopping = False
+        def stop(*args):
+            global stopping
+            stopping = True
+        signal.signal(signal.SIGTERM, stop)
+        signal.signal(signal.SIGINT, stop)
+        db = MySQLdb.connect(host=os.environ['EVENNIA_DB_HOST'], user='evennia',
+            passwd=os.environ['EVENNIA_DB_PASSWORD'], db='evennia', autocommit=True,
+            connect_timeout=5, read_timeout=4, write_timeout=4)
+        cur = db.cursor()
+        cur.execute('SELECT application FROM stormcliff_deployment LIMIT 2')
+        if cur.fetchall() != (('stormcliff-zh-v1',),):
+            sys.exit('Wrong database')
+        cur.execute('SELECT 1 FROM mini_miniplayer LIMIT 0')
+        child = None
+        try:
+            if mode == 'active' and not stopping:
+                cur.execute("SELECT GET_LOCK('evennia.world.v1',0)")
+                if cur.fetchone() != (1,):
+                    sys.exit('World lock unavailable')
+                child = subprocess.Popen([sys.executable,'/opt/evennia/deploy/runtime/entrypoint.py'])
+            print('Database verified, mode:', mode)
+            while not stopping:
+                if child is not None:
+                    cur.execute("SELECT IS_USED_LOCK('evennia.world.v1')=CONNECTION_ID()")
+                    if cur.fetchone() != (1,):
+                        sys.exit('Lost world lock')
+                else:
+                    db.ping(False)
+                    Path('/tmp/standby').touch()
+                for _ in range(12 if child else 100):
+                    if stopping:
+                        break
+                    if child is not None and child.poll() is not None:
+                        sys.exit(child.returncode)
+                    time.sleep(.25)
+        finally:
+            if child is not None and child.poll() is None:
+                child.terminate()
+                child.wait(timeout=20)
+            db.close()
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - |
+          import os, time, runpy
+          if os.environ['WORLD_MODE']=='standby':
+              raise SystemExit(int(time.time()-os.stat('/tmp/standby').st_mtime>65))
+          runpy.run_path('/opt/evennia/deploy/runtime/healthcheck.py',run_name='__main__')
+      interval: 15s
+      timeout: 8s
+      start_period: 120s
+      retries: 3
+    logging:
+      driver: json-file
+      options: {max-size: 5m, max-file: "3"}
+    labels:
+      traefik.enable: "false"
+      com.centurylinklabs.watchtower.enable: "true"
+  relay:
+    image: haproxy:3.2-alpine@sha256:8599e41b8a250dbec0e12c70f3a824cd3e447354aacc0083c27cfbec8cd0bcf5
+    networks: [proxy, game]
+    restart: unless-stopped
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=4m"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        cat > /tmp/relay.cfg <<'CFG'
+        global
+          nbthread 2
+          maxconn 512
+        defaults
+          mode http
+          timeout client 75s
+          timeout server 75s
+          timeout tunnel 1h
+          timeout connect 3s
+          timeout http-request 15s
+          retries 0
+        resolvers docker
+          nameserver localdns 127.0.0.11:53
+          hold valid 3s
+          hold nx 2s
+        listen game
+          bind :8080
+          http-request deny unless { hdr(host) -i g.4mr.cn }
+          http-request return status 204 if { path /mud/_link }
+          http-request deny unless { req.hdr_ip(X-Evennia-Client-IP) -m found }
+          http-request set-header X-Forwarded-For %[req.hdr_ip(X-Evennia-Client-IP)]
+          http-request del-header X-Evennia-Client-IP
+          server world world:8080 resolvers docker init-addr none resolve-prefer ipv4
+        CFG
+        exec haproxy -W -db -f /tmp/relay.cfg
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      traefik.enable: "true"
+      traefik.docker.network: proxy
+      traefik.http.routers.evennia-node.entrypoints: websecure
+      traefik.http.routers.evennia-node.rule: 'Host(`g.4mr.cn`) && ClientIP(`${F_EGRESS_IP:?required}`) && (Path(`/mud`) || PathPrefix(`/mud/`))'
+      traefik.http.routers.evennia-node.priority: "210"
+      traefik.http.routers.evennia-node.tls: "true"
+      traefik.http.routers.evennia-node.service: evennia-node
+      traefik.http.services.evennia-node.loadbalancer.server.port: "8080"
+networks:
+  game: {}
+  proxy:
+    external: true
+    name: proxy

@@ -237,6 +237,12 @@ class TestSpeechTicket(TestCase):
         self.check(self.callback(dispatch), 409)
         self.resource.handler.data_in.assert_not_called()
 
+    def test_dispatch_cannot_choose_an_ending_or_switch_line(self):
+        self.eye.send_glasses_room('{"actions":["接替守夜","放弃","换线 2","分线"]}')
+        for command in ("接替守夜", "放弃", "换线 2", "分线"):
+            self.check(self.callback(self.grant(), command), 403)
+        self.resource.handler.data_in.assert_not_called()
+
     def test_dispatch_uses_normal_limiter_and_invalidates_on_manual_action(self):
         self.eye.send_glasses_room('{"actions":["爬树"]}')
         dispatch = self.grant()

@@ -95,6 +95,7 @@ class CmdParty(Command):
                     if area := place(member.location):
                         where += f"（{area.label}）"
                 lines.append(f"{role}　{member.get_display_name(caller)}　{where}")
+            lines.append(f"队色　{parties.color(parties.party_id(caller))}")
             lines.append(f"{len(roster)}/{parties.capacity()} 人　输入「队聊 内容」与队友交谈。")
             self.msg("\n".join(lines))
 

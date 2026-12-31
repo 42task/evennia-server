@@ -1,5 +1,6 @@
 """Exercise actual session logins against a disposable, provisioned game."""
 
+import json
 from unittest.mock import patch
 
 import evennia
@@ -14,14 +15,16 @@ from evennia.utils.idmapper.models import flush_cache
 from mini.accounts import backfill_legacy_travelers, login_mini
 from mini.models import GlassesIdentity, MiniPlayer
 from mini.rooms import glasses_room
-from mini.travelers import valid_traveler
+from mini.travelers import AVATARS, COLORS, IDENTITIES, valid_traveler
 from server.conf.serversession import ServerSession
+from typeclasses.accounts import Account
 from world.provision import provision
 
 
 class TestMiniAccounts(TransactionTestCase):
     reset_sequences = True
     subject = "a" * 64
+    lobby = {"name": "沈听潮", "avatar": "hood", "identity": "引航员", "color": "朱红"}
 
     def setUp(self):
         # Each test reuses the same room and character IDs. Discard even
@@ -49,6 +52,119 @@ class TestMiniAccounts(TransactionTestCase):
         self.handler[session.sessid] = session
         self.addCleanup(self.handler.pop, session.sessid, None)
         return session
+
+    def web_account(self):
+        account, errors = Account.create(username="LobbyTraveler", password="Tide!Glass271",
+                                         permissions=["Player"])
+        self.assertFalse(errors)
+        return account
+
+    def web_snapshot(self, session):
+        self.handler.data_in(session, coast_room=[[], {"links": True, "story_v": 1}])
+        return json.loads(self.output.call_args.kwargs["coast_room"])
+
+    def test_unity_lobby_first_login_and_resume(self):
+        from evennia.server.portal.wire_formats.evennia_v1 import EvenniaV1Format
+        from twisted.internet.task import Clock
+
+        session = self.session("websocket")
+        session.at_sync()
+        choice = json.dumps(self.lobby, ensure_ascii=False)
+        other = json.dumps(dict(self.lobby, name="顾晚舟", avatar="hat", color="海蓝"))
+        packet = json.dumps(["coast_lobby", [choice], {}], ensure_ascii=False).encode()
+        self.handler.data_in(session, **EvenniaV1Format().decode_incoming(packet, is_binary=False))
+        self.handler.data_in(session, coast_lobby=[[other], {}])
+        self.assertEqual(session.lobby_profile, self.lobby)
+        # Registration resumes on the next reactor tick after confirmation.
+        with patch("evennia.commands.cmdhandler.reactor", Clock()) as clock:
+            for command in ('注册 "LobbyTraveler" "Tide!Glass271"', "是", '登录 "LobbyTraveler" "Tide!Glass271"'):
+                self.handler.data_in(session, text=[[command], {}])
+                clock.advance(0)
+        self.assertTrue(session.logged_in)
+        account = session.account
+        self.assertIsNone(session.lobby_profile)
+        self.assertEqual(account.key, "LobbyTraveler")
+        self.assertIn("你以|c沈听潮", str(self.output.call_args_list))
+        self.handler.data_in(session, coast_lobby=[[other], {}])
+        self.assertIsNone(session.lobby_profile)
+        first = self.web_snapshot(session)
+        self.assertEqual({k: first[k] for k in self.lobby}, self.lobby)
+        self.assertIn("board", first)
+        self.assertNotIn("voiceRoom", first)
+        self.assertFalse(MiniPlayer.objects.exists())
+        for command in ("教学之旅", "开始冒险", "爬树", "北", "衣色 藤紫"):
+            self.handler.data_in(session, text=[[command], {}])
+        player = session.puppet
+        self.assertIn("藤紫色", player.get_display_desc(player))
+        player.db.health = 12
+        self.handler.disconnect(session)
+        flush_cache()
+        again = self.session("websocket")
+        self.handler.data_in(again, coast_lobby=[[other], {}])
+        self.handler.login(again, account)
+        self.assertIsNone(again.lobby_profile)
+        state = self.web_snapshot(again)
+        self.assertEqual({k: state[k] for k in self.lobby}, dict(self.lobby, color="藤紫"))
+        self.assertEqual((again.puppet.pk, state["place"], state["hp"]), (player.pk, "临河客栈外", 12))
+
+    def test_lobby_collision_replaces_only_name(self):
+        first = self.session("rokid-glasses")
+        login_mini(first, self.subject, traveler=self.lobby)
+        session = self.session("websocket")
+        self.handler.data_in(session, coast_lobby=[[json.dumps(self.lobby)], {}])
+        with patch("mini.accounts.random_name", return_value="顾晚舟"):
+            self.handler.login(session, self.web_account())
+        frame = self.web_snapshot(session)
+        self.assertEqual({k: frame[k] for k in self.lobby}, dict(self.lobby, name="顾晚舟"))
+        self.assertEqual(first.puppet.key, self.lobby["name"])
+
+    def test_lobby_rejects_malformed_or_non_websocket_choices(self):
+        session = self.session()
+        valid = json.dumps(self.lobby)
+        self.handler.data_in(session, coast_lobby=[[valid], {}])
+        self.assertIsNone(session.lobby_profile)
+        session.protocol_key = "websocket"
+        for args in ([], [valid, valid], [self.lobby], [None], ["{"], ["[]"], [" " * 256 + valid],
+                     ['{"name":"duplicate",' + valid[1:]], [json.dumps(dict(self.lobby, color="黑色"))],
+                     [json.dumps(dict(self.lobby, desc="改写介绍"))]):
+            self.handler.data_in(session, coast_lobby=[args, {}])
+            self.assertIsNone(session.lobby_profile)
+        self.handler.data_in(session, coast_lobby=[[valid], {"extra": True}])
+        self.assertIsNone(session.lobby_profile)
+        self.assertEqual(AccountDB.objects.count(), 1)
+        account = self.web_account()
+        self.handler.login(session, account)
+        frame = self.web_snapshot(session)
+        self.assertEqual(frame["name"], account.key)
+        self.assertIn(frame["avatar"], AVATARS)
+        self.assertIn(frame["identity"], IDENTITIES)
+        self.assertIn(frame["color"], COLORS)
+
+    def test_lobby_preserves_existing_character_and_ownership(self):
+        from mini.accounts import apply_lobby_profile
+
+        account = self.web_account()
+        player = account.db._last_puppet
+        for obj, key, value in (
+            (account, "is_staff", True), (account.db, "FIRST_LOGIN", False),
+            (player.db, "creator_id", self.owner.pk), (player, "key", "守望者"),
+            (player.db, "desc", "海的那边。"), (player.db, "health", 0),
+            (player.db, "storm_avatar", "hat"), (player.db, "storm_color", "海蓝"),
+            (player.db, "storm_identity", "信使"), (player.db, "prelogout_location", player.home),
+        ):
+            with self.subTest(key=key):
+                previous = getattr(obj, key)
+                setattr(obj, key, value)
+                self.assertFalse(apply_lobby_profile(account, player, self.lobby))
+                setattr(obj, key, previous)
+        player.key, player.db.desc, player.db.storm_avatar = "守望者", "海的那边。", "hat"
+        session = self.session("websocket")
+        self.handler.data_in(session, coast_lobby=[[json.dumps(self.lobby)], {}])
+        self.handler.login(session, account)
+        frame = self.web_snapshot(session)
+        self.assertEqual((frame["name"], frame["avatar"], player.db.desc), ("守望者", "hat", "海的那边。"))
+        self.assertIn(frame["identity"], IDENTITIES)
+        self.assertIn(frame["color"], COLORS)
 
     def test_shared_headset_cannot_link_guests_to_a_verified_rokid_save(self):
         def enter(kind, subject, device):

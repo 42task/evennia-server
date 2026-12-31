@@ -120,8 +120,8 @@ class Turn:
                 while not self.drained and not self.cancelled():
                     self.read(.1)
                 return
-            options = {"storytelling": True} if ticket.dispatch else {}
-            command = classify(text, ticket.actions, **options) if ticket.mode == "world" else ""
+            options = {"storytelling": True} if ticket.dispatch or ticket.mode == "unity" else {}
+            command = classify(text, ticket.actions, **options) if ticket.mode in ("world", "unity") else ""
             if not self.cancelled():
                 self.result = {"type": "final", **result_fields(text, command)}
         except Exception:

@@ -27,6 +27,7 @@ put secret game- or server-specific settings in secret_settings.py.
 # Use the defaults from Evennia unless explicitly overridden
 import os
 from evennia.settings_default import *
+from world.room_limits import parse_capacities
 
 ######################################################################
 # Evennia base server config
@@ -60,6 +61,12 @@ INSTALLED_APPS = [*INSTALLED_APPS, "mini"]
 STORM_LINE_CAPACITY = int(os.environ.get("STORM_LINE_CAPACITY", "30"))
 if STORM_LINE_CAPACITY < 2:
     raise ValueError("STORM_LINE_CAPACITY 至少为 2。")
+
+# Per physical room, not per client, per NPC or per entire region.
+STORM_ROOM_CAPACITY = int(os.environ.get("STORM_ROOM_CAPACITY", "5"))
+if STORM_ROOM_CAPACITY < 1:
+    raise ValueError("STORM_ROOM_CAPACITY 至少为 1。")
+STORM_ROOM_CAPACITIES = parse_capacities(os.environ.get("STORM_ROOM_CAPACITIES", ""))
 
 if os.environ.get("EVENNIA_PRODUCTION") == "1":
     from server.conf.production import *

@@ -1,4 +1,4 @@
-# 《声临奇境》私人语音服务
+# Unity 与 AIUI 私人语音服务
 
 有屏和无屏眼镜都优先通过 Evennia 使用声网对话式智能体（Agent）和凤鸣 ASR 识别普通话。Rokid 系统负责朗读。无需电脑中转或单独开通实时转录翻译（STT）。
 
@@ -35,7 +35,15 @@ Agent 的 `llm.output_modalities=["audio"]` 配合同域 `POST /mud/speech/agent
 
 角色、位置和可选行动由眼镜直接按最新的房间资料回答。配套眼镜版支持可选的 `query` 字段，值为 `identity`、`location` 或 `options`。这时 `command` 必须为空。升级前的客户端仍能读取原始转写，不会把查询值发送为游戏命令。流式与整段录音使用同一格式。模型不接收玩家档案或房间历史。
 
-## 登录和语音授权
+## Unity 私人语音
+
+在 Unity 的 CoastClient 组件启用 `useServerSpeech` 后，进入世界并按住 O 使用声网识别，菜单语音仍使用 Android 系统识别。录音期间向同域 `/mud/speech/stream` 发送单声道 16 kHz PCM。只有在发送 start 前握手失败，才在松手后向 `/mud/speech/turn` 上传一次 WAV。取消无法撤回已上传的声音。
+
+Unity 通过已登录的 WebSocket 发送 `coast_speech` 和 32 位小写十六进制请求编号。Evennia Server 核对角色归属，生成匿名限额标识，从真实房间选择动作，并向回环地址的 `/prepare` 申请 `unity` 模式票据。客户端只收到本轮编号和一次性票据或错误码。该模式支持 DeepSeek 和私人旁白，无权直接提交动作。候选建议由玩家确认，正常指令继续走沙盘的操作规则。两端使用同一语音进程、配额和服务端密钥。
+
+同房通话独立使用 WHIP，需另外设置 `ROKID_VOICE_ROOM=1`、`AGORA_WHIP_BASE_URL` 和声网项目凭据。打开 Unity 的 `enableRoomVoice` 和 AIUI 的 `ROOM_VOICE_ENABLED` 才显示相应入口。
+
+## AIUI 登录和语音授权
 
 1. 旅人大厅没有已登录会话，使用系统识别或触控。首次选择进入游戏优先使用 Rokid ID。拿不到账号授权时自动进入本机访客。进入世界后，眼镜向 `POST /mud/mini/speech` 发送游戏会话 Bearer 和 `{"mode":"world"}` 或 `{"mode":"control"}`。Portal 仅允许已登录的眼镜。手机会话、无效模式或客户端自选菜单均被拒绝。
 2. Portal 在工作线程中调用本机 `/prepare`，只发送服务器生成的用户摘要、模式和当前房间允许的动作。控制模式不含动作。服务启动且有余量时返回一次性 `token`，有效期 60 秒。同一用户再次申请时会替换未用票据。每个游戏会话在 30 秒内最多申请 12 次，服务同时处理最多两段录音。

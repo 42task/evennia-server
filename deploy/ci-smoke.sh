@@ -57,7 +57,7 @@ for i in {1..90}; do
 done
 docker exec "$db" mysqladmin --silent -h127.0.0.1 ping
 docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
-  --label stormcliff.multiplayer-test=true -e STORM_LINE_CAPACITY="$capacity" \
+  --label stormcliff.multiplayer-test=true -e STORM_LINE_CAPACITY="$capacity" -e STORM_ROOM_CAPACITY="$capacity" \
   -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 640m \
   --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 96 \
   -v "$state_dir/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem \

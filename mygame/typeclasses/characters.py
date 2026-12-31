@@ -41,11 +41,15 @@ class Character(ObjectParent, DefaultCharacter):
         return super().msg(text, from_obj=from_obj, session=session, options=options, **kwargs)
 
     def get_display_desc(self, looker, **kwargs):
+        from mini.travelers import display_outfit
+        from world import parties
+
         # Migrated players can have both a generated outfit and their own bio.
         description = super().get_display_desc(looker, **kwargs)
+        color = parties.color(parties.party_id(self)) or self.db.storm_color
         if appearance := self.db.storm_appearance:
-            return f"{appearance}\n{description}"
-        return description
+            return f"{display_outfit(appearance, self.db.storm_avatar, color)}\n{description}"
+        return display_outfit(description, self.db.storm_avatar, color)
 
     def at_look(self, target, **kwargs):
         from world.lines import place
@@ -75,6 +79,9 @@ class Character(ObjectParent, DefaultCharacter):
         if moved:
             # A tomb trigger may have already teleported us with move_hooks=False.
             # Record the actual destination once, even for non-WebSocket players.
+            visit = self.ndb.storm_ending_visit
+            if visit and self.location != visit[0]:
+                self.ndb.storm_ending_visit = None
             atlas.record_arrival(self)
         if source and source.region == "party":
             current = lines.place(self.location)
@@ -83,8 +90,11 @@ class Character(ObjectParent, DefaultCharacter):
         return moved
 
     def at_pre_puppet(self, account, session=None, **kwargs):
+        from mini.accounts import ensure_profile
         from world.lines import destination
 
+        self.ndb.storm_ending_visit = None
+        ensure_profile(account, self)
         # Mini-program characters can be created on the cliff, while returning
         # characters are normally stored off-map with a prelogout location.
         saved = self.location or self.db.prelogout_location or self.home
@@ -116,6 +126,10 @@ class Character(ObjectParent, DefaultCharacter):
 
         record_arrival(self)
         self.msg(f"\n你以|c{self.get_display_name(self)}|n的身份进入了世界。输入 |w帮助|n 查看指令。")
+        if self.db.storm_profile_pending:
+            self.msg(f"|w你的身份|n　{self.db.storm_identity}　|w你的形象|n　"
+                     f"{self.db.storm_appearance or self.db.desc}")
+            del self.db.storm_profile_pending
         if self.location:
             if self.location.access(self, "view"):
                 self.msg((self.at_look(self.location), {"type": "look"}))

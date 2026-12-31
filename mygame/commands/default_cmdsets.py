@@ -41,7 +41,7 @@ class CharacterCmdSet(default_cmds.CharacterCmdSet):
         self.add(CmdInnkeeper())
         for cmd in (
             CmdLines, *PARTY_COMMANDS,
-            chinese.CmdGuide, chinese.CmdBuilderDocs, chinese.CmdUnknown, chinese.CmdStatus,
+            chinese.CmdGuide, chinese.CmdBuilderDocs, chinese.CmdUnknown, chinese.CmdStatus, chinese.CmdOutfit,
             chinese.CmdInventory, chinese.CmdPickUp, chinese.CmdDrop, chinese.CmdPose,
             chinese.CmdTime, chinese.CmdAbout, chinese.CmdNick, CmdAccess,
         ):

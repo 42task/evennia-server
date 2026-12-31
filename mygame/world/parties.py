@@ -7,6 +7,8 @@ from django.conf import settings
 from django.db import transaction
 from evennia.utils.search import search_object_attribute
 
+from mini.travelers import COLORS
+
 
 _PARTY = "storm_party"
 INVITE_SECONDS = 60
@@ -18,6 +20,11 @@ def capacity():
 
 def party_id(character):
     return character.attributes.get(_PARTY, strattr=True)
+
+
+def color(key):
+    """Keep the same uniform across logins and leader changes."""
+    return COLORS[int(key, 16) % len(COLORS)] if key else None
 
 
 def members(character):
@@ -36,8 +43,15 @@ def _join(character, key):
 
 def create(character):
     if not party_id(character):
-        _join(character, uuid4().hex)
-        character.msg("已创建队伍。输入「邀请 角色名」邀请在线旅人。")
+        room = character.location
+        visible = room.filter_visible(room.contents_get(exclude=character), character) if room else ()
+        used = {color(party_id(obj)) for obj in visible if "character" in obj._content_types}
+        for _ in range(32):
+            key = uuid4().hex
+            if color(key) not in used:
+                break
+        _join(character, key)
+        character.msg(f"已创建队伍。队色为{color(key)}。输入「邀请 角色名」邀请在线旅人。")
 
 
 def _invitation(character):

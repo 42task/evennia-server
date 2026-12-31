@@ -138,6 +138,20 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(pieces, [PCM, b"\x01\x02"])
         self.match.assert_called_once_with("我想爬上那棵老树", ["爬树"])
 
+    def test_unity_uses_same_classifier_but_never_dispatches(self):
+        data = {"subject": "a"*64, "mode": "unity", "actions": ["爬树"]}
+        with self.assertRaises(server.Reject):
+            self.grants.prepare({**data, "dispatch": "b"*64})
+        token = self.grants.prepare(data)["token"]
+        with patch("speech.dispatch.http.client.HTTPConnection") as http, self.connect() as ws:
+            self.start(ws, token)
+            ws.send(PCM)
+            finish(ws)
+            self.assertEqual(receive(ws), {"type": "final", "transcript": "我想爬上那棵老树",
+                                           "command": "爬树"})
+            self.match.assert_called_once_with("我想爬上那棵老树", ["爬树"], storytelling=True)
+            http.assert_not_called()
+
     def test_server_action_ack_never_offers_a_command_for_replay(self):
         for status in (200, 409):
             token = self.grants.prepare({"subject": "a"*64, "mode": "world",

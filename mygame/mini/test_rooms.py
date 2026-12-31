@@ -46,11 +46,12 @@ class TestCommandPolicy(SimpleTestCase):
 
     def test_only_gameplay_and_plain_room_speech(self):
         for command in ("说 海崖上见！", "说 " + "松" * 120, "背包", "在线", "状态", "帮助",
-                        "看", "读 木牌", "移动 红根 左", "按按钮", "取武器", "英雄墓"):
+                        "看", "读 木牌", "移动 红根 左", "按按钮", "取武器", "英雄墓", "衣色 海蓝"):
             self.assertTrue(allowed_glasses_command(command), command)
         for command in (None, [], "", " ", "说", "说  ", "说 " + "松" * 121, "说 你好\n看",
                         "说 |r你好", "说 $You()", "说 天\u202e气", "修改密码 a = b", "私信 玩家",
-                        "别名 看 = 退出", "删除角色", "攻击 其他人", "退出游戏", "看 #1", "在线\n"):
+                        "别名 看 = 退出", "删除角色", "攻击 其他人", "退出游戏", "看 #1", "在线\n",
+                        "衣色 黑色", "衣色 海蓝\n看", "换一个"):
             self.assertFalse(allowed_glasses_command(command), command)
 
 
@@ -138,6 +139,7 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertEqual(first["place"], "风暴海崖")
         self.assertEqual(first["sceneMd5"], _SCENE_MD5["风暴海崖"])
         self.assertEqual(first["players"], [])
+        self.assertEqual(first["profiles"], [])
         self.assertEqual((first["hp"], first["maxHp"]), (20, 20))
         self.assertNotIn("北边小路", first["actions"])
         self.assertIn("踏上吊桥", first["actions"])
@@ -146,17 +148,24 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertEqual(len(self.packets(self.eye)), 1)
         phone = self.join("b", "wechat-mini")
         peer = phone.puppet
+        peer.db.desc = "一段自写的介绍"
         self.clock.advance(2)
         self.assertEqual(self.packets(phone), [])
         self.assertEqual(self.packets(self.eye)[-1]["players"], [peer.key])
+        self.assertEqual(self.packets(self.eye)[-1]["profiles"], [{
+            "name": peer.key, "avatar": peer.db.storm_avatar,
+            "identity": peer.db.storm_identity, "color": peer.db.storm_color,
+        }])
         self.send("说 一起去客栈吗？")
         self.assertTrue(any(call.args[0] is phone and "一起去客栈吗？" in str(call.kwargs.get("text"))
                             for call in self.output.call_args_list))
         peer.locks.add("view:false()")
         self.clock.advance(2)
         self.assertEqual(self.packets(self.eye)[-1]["players"], [])
+        self.assertEqual(self.packets(self.eye)[-1]["profiles"], [])
         peer.locks.add("view:all();search:false()")
         self.assertEqual(self.view()["players"], [])
+        self.assertEqual(self.view()["profiles"], [])
         peer.locks.add("search:all()")
         self.assertEqual(self.view()["players"], [peer.key])
         self.handler.disconnect(phone)
@@ -167,6 +176,23 @@ class TestGlassesRooms(TransactionTestCase):
         self.assertEqual(same.puppet.db.storm_avatar, first["avatar"])
         self.assertFalse(self.eye.logged_in)
         self.assertFalse(self.clock.getDelayedCalls())
+
+    def test_crowded_room_keeps_roster_and_actions_within_portal_limit(self):
+        from mini.rooms import ROOM_LIMIT
+
+        frame = self.view()
+        names = ["旅" * 22 + f"{n:02}" for n in range(80)]
+        frame.update(players=names, profiles=[
+            dict(name=name, avatar="bandana", identity="守灯人", partyColor="海蓝")
+            for name in names
+        ])
+        with patch("server.conf.serversession.glasses_room", return_value=frame):
+            self.clock.advance(2)
+        packet = self.packets(self.eye)[-1]
+        self.assertEqual(packet["players"], names)
+        self.assertEqual(packet["actions"], frame["actions"])
+        self.assertNotIn("profiles", packet)
+        self.assertLessEqual(len(json.dumps(packet, ensure_ascii=False).encode()), ROOM_LIMIT)
 
     def test_verified_rokid_account_registers_and_resumes_without_a_phone(self):
         def login(suffix, traveler):
@@ -287,6 +313,7 @@ class TestGlassesRooms(TransactionTestCase):
             session.puppet.move_to(dark, quiet=True)
         before = self.eye.puppet.ndb.dark_searches
         self.assertIsNone(self.view()["players"])
+        self.assertIsNone(self.view()["profiles"])
         self.assertIsNone(self.view()["voiceRoom"])
         self.assertNotIn("sceneMd5", self.view())
         self.assertEqual(self.view()["actions"], ["摸索"])

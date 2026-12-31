@@ -1,4 +1,4 @@
-"""Bind a verified mini-program subject on the Evennia Server thread."""
+"""Bind verified mini accounts and provision public traveler profiles on the Server."""
 
 import re
 import secrets
@@ -11,7 +11,7 @@ from evennia.accounts.models import AccountDB
 from evennia.comms.models import ChannelDB
 
 from mini.models import GlassesIdentity, MiniPlayer
-from mini.travelers import random_appearance, random_name, selected_appearance, valid_traveler
+from mini.travelers import AVATARS, COLORS, IDENTITIES, random_name, selected_appearance, valid_traveler
 from typeclasses.accounts import Account
 from typeclasses.characters import Character
 from world.tutorial.rooms import IntroRoom, WeatherRoom
@@ -38,25 +38,71 @@ def _new_account():
     return account
 
 
+def _owns_player(account, character):
+    return (
+        account and account.pk != 1 and account.is_active and not account.is_staff
+        and not account.is_superuser and not account.db_is_bot and not account.check_permstring("Helper")
+        and isinstance(character, Character) and character.pk != 1
+        and character.db.creator_id == account.pk and not character.check_permstring("Helper")
+        and character in account.characters
+    )
+
+
+@transaction.atomic
+def apply_lobby_profile(account, character, profile):
+    """Only claim the untouched default character, before its first arrival."""
+    if (not valid_traveler(profile) or not account.db.FIRST_LOGIN or not account.has_usable_password()
+            or not _owns_player(account, character) or len(account.characters) != 1
+            or character.key.casefold() != character.normalize_name(account.key).casefold()
+            or character.db.desc not in (None, "", character.default_description)
+            or character.db.prelogout_location or character.db.health is not None
+            or character.db.health_max is not None or character.db.storm_profile_pending
+            or character.db.storm_appearance or character.db.storm_avatar
+            or character.db.storm_identity or character.db.storm_color):
+        return False
+    return _assign_profile(account, character, profile)
+
+
+def _traits(character):
+    """Preserve existing choices when upgrading an incomplete or legacy profile."""
+    db = character.db
+    return {
+        "avatar": db.storm_avatar if db.storm_avatar in AVATARS else secrets.choice(AVATARS),
+        "identity": db.storm_identity if db.storm_identity in IDENTITIES else secrets.choice(IDENTITIES),
+        "color": db.storm_color if db.storm_color in COLORS else secrets.choice(COLORS),
+    }
+
+
+def ensure_profile(account, character):
+    """Backfill only absent public fields. Keep old names, bios and progress."""
+    db = character.db
+    if db.storm_avatar in AVATARS and db.storm_identity in IDENTITIES and db.storm_color in COLORS:
+        return
+    if not _owns_player(account, character):
+        return
+    with transaction.atomic():
+        for field, value in _traits(character).items():
+            if getattr(db, "storm_" + field) != value:
+                setattr(db, "storm_" + field, value)
+
+
 def _assign_profile(account, character, traveler=None):
     """Apply the Chinese name after the factory's Latin normalization."""
     for attempt in range(32):
         # A collision only replaces the name. Keep the rest of the preview.
         name = traveler["name"] if traveler and not attempt else random_name()
-        if not character.validate_name(name, account=account):
+        if name == character.key or not character.validate_name(name, account=account):
             break
     else:
         # Never block an existing player's login. Retry on the next visit.
         return False
 
-    if traveler:
-        avatar, description = traveler["avatar"], selected_appearance(traveler)
-        character.db.storm_identity = traveler["identity"]
-        character.db.storm_color = traveler["color"]
-    else:
-        avatar, description = random_appearance()
+    traveler = traveler or _traits(character)
+    description = selected_appearance(traveler)
     character.key = name
-    character.db.storm_avatar = avatar
+    character.db.storm_avatar = traveler["avatar"]
+    character.db.storm_identity = traveler["identity"]
+    character.db.storm_color = traveler["color"]
     if character.db.desc and character.db.desc != character.default_description:
         # Keep any player-written introduction intact.
         character.db.storm_appearance = description
@@ -187,6 +233,3 @@ def login_mini(session, subject, traveler=None):
     session.sessionhandler.login(session, account)
     if session.puppet != character:
         raise RuntimeError("Mini-program character could not enter the game.")
-    if character.db.storm_profile_pending:
-        character.msg(f"|w你的形象|n　{character.db.storm_appearance or character.db.desc}")
-        del character.db.storm_profile_pending

@@ -7,7 +7,8 @@ from world import lines, parties
 
 
 LINE_HELP = (
-    f"海崖、客栈外和客栈共用海岸分线，公共古堡单独计数。每线最多 {settings.STORM_LINE_CAPACITY} 人，满员自动开新线。\n"
+    f"海崖、客栈外和客栈共用海岸分线，公共古堡单独计数。每线最多 {settings.STORM_LINE_CAPACITY} 人。\n"
+    f"公共房间默认上限 {settings.STORM_ROOM_CAPACITY} 人。房间或线路满员会自动分流到同一地点。\n"
     "输入「分线」查看人数，用「换线 2」或「换线 角色名」去同一区域的另一条线。换线只改变线路，地点不变。\n"
     "同场景同线才能见面、说话和赠物。跨线可用「频道 公共 = 大家好」或「私信 账号名 = 你好」。\n"
     "组队后各自过桥进入队伍古堡。若已到公共门楼，可输入「进副本」。输入「帮助 组队」查看邀请方式。"
@@ -37,11 +38,17 @@ class CmdLines(Command):
         elif here.region == "party":
             self.msg("古堡 · 队伍副本\n输入「队伍」查看队友。离队会回到公共门楼。")
         else:
-            counts = lines.counts(here.region)
+            counts, rooms = lines.occupancy(here.region, here.number)
+            limit = lines.room_capacity(here.number)
             rows = [f"|c{here.label}|n"]
             for line in lines.available(here.region):
                 size = counts[line]
-                full = "　已满" if size >= settings.STORM_LINE_CAPACITY else ""
-                rows.append(f"{line} 线　{size}/{settings.STORM_LINE_CAPACITY} 人{full}")
-            rows.append("输入「换线 线号」或「换线 角色名」。古堡内仅可在公共门楼换线。")
+                full = "　房间已满" if rooms[line] >= limit else (
+                    "　线路已满" if size >= settings.STORM_LINE_CAPACITY else ""
+                )
+                rows.append(f"{line} 线　此房 {rooms[line]}/{limit} 人　区域 {size}/{settings.STORM_LINE_CAPACITY} 人{full}")
+            if here.region == "coast" or (here.region == "castle" and here.number == 29):
+                rows.append("输入「换线 线号」或「换线 角色名」。")
+            else:
+                rows.append("仅可在海岸或公共古堡的残破门楼手动换线。")
             self.msg("\n".join(rows))

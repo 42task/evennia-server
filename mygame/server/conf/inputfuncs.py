@@ -52,6 +52,16 @@ as argument.
 #     pass
 
 
+def coast_lobby(session, *args, **kwargs):
+    """Stage one valid candidate on this connection without looking up a player."""
+    if (session.protocol_key != "websocket" or session.logged_in or session.account
+            or session.lobby_profile is not None or len(args) != 1 or kwargs):
+        return
+    from mini.travelers import lobby_profile
+
+    session.lobby_profile = lobby_profile(args[0])
+
+
 def coast_room(session, *args, **kwargs):
     """Optional read-only snapshot for a logged-in WebSocket player."""
     if session.protocol_key != "websocket" or not session.logged_in:
@@ -69,7 +79,8 @@ def coast_room(session, *args, **kwargs):
     from world.coast_board import coast_board
     from world.endings import add_to_snapshot
     snapshot = glasses_room(viewer)
-    snapshot.pop("voiceRoom", None)
+    if args != ("voice",) or not session.account or session.account != viewer.account:
+        snapshot.pop("voiceRoom", None)
     snapshot["board"] = coast_board(viewer, snapshot)
     if session.account and session.account == viewer.account:
         # A capability of this authenticated connection, never a player setting.
@@ -85,3 +96,54 @@ def coast_room(session, *args, **kwargs):
 def coast_ping(session, *args, **kwargs):
     """Acknowledge a browser heartbeat without executing a game command."""
     session.data_out(coast_pong="ok")
+
+
+def coast_voice(session, *args, **kwargs):
+    """Issue a private WHIP grant for the puppet's current visible room only."""
+    if session.protocol_key != "websocket" or not session.logged_in or len(args) != 1:
+        return
+    import json
+    import re
+    import secrets
+    from collections import deque
+    from time import monotonic
+    from mini.rooms import glasses_room
+    from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
+
+    if not isinstance(args[0], str):
+        return
+    channel, _, nonce = args[0].partition(":")
+    if not valid_channel(channel) or not re.fullmatch("[0-9a-f]{32}", nonce):
+        return
+    viewer = session.get_puppet()
+    if viewer is None or not session.account or viewer.account != session.account:
+        return
+
+    def reply(**data):
+        session.data_out(coast_voice=json.dumps(dict(request=nonce, **data)))
+
+    now = monotonic()
+    recent = vars(session).setdefault("_coast_grants", deque())
+    while recent and recent[0] <= now - 30:
+        recent.popleft()
+    if len(recent) >= 12:
+        return reply(error="rate")
+    recent.append(now)
+    room = glasses_room(viewer)
+    if room["voiceRoom"] != channel or not isinstance(room["players"], list):
+        return reply(error="room")
+    if "_coast_uid" not in vars(session):
+        session._coast_uid = secrets.randbelow(MAX_UID) + 1
+    grant = issue_voice(channel, session._coast_uid)
+    if not grant:
+        return reply(error="unconfigured")
+    reply(**grant)
+
+
+def coast_speech(session, *args, **kwargs):
+    """Request a single private turn. Unity confirms actions through normal text input."""
+    if session.protocol_key != "websocket" or not session.logged_in or len(args) != 1:
+        return
+    from server.conf.websocket_speech import prepare
+
+    prepare(session, args[0])

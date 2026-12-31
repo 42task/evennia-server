@@ -14,16 +14,19 @@ from evennia.objects.models import ObjectDB
 
 from world import parties
 from world.provision import build_region
+from world.room_limits import PUBLIC_ROOMS, REGION_OF
 from world.story_zh import STORY
 
 
-REGIONS = {"coast": "海岸", "castle": "古堡"}
+REGIONS = {"foyer": "旅途", "coast": "海岸", "passage": "峡谷", "castle": "古堡"}
 # The original rooms have these aliases on both existing and new installations.
 ALIASES = {
+    2: "Limbo", 3: "tut#01", 5: "Leaving Tutorial", 64: "tut#16",
+    21: "tut#05", 23: "tut#06", 24: "tut#07", 27: "tut#08",
     9: "tut#02", 14: "tut#03", 17: "tut#04", 29: "tut#09", 31: "tut#10",
     34: "tut#11", 40: "tut#12", 45: "tut#13", 48: "tut#14", 61: "tut#15",
 }
-NUMBERS = {alias: number for number, alias in ALIASES.items()}
+NUMBERS = {alias.casefold(): number for number, alias in ALIASES.items()}
 
 
 class Place(NamedTuple):
@@ -51,20 +54,41 @@ def place(room):
             return None
         return Place(region, int(line), room.db.storm_number)
     for alias in room.aliases.all():
-        if number := NUMBERS.get(alias):
-            return Place("coast" if number < 29 else "castle", 1, number)
+        if number := NUMBERS.get(alias.casefold()):
+            return Place(REGION_OF[number], 1, number)
     return None
 
 
 def online():
-    return {p for s in SESSION_HANDLER.get_sessions() if (p := s.get_puppet()) and p.location}
+    # Deduplicate multiple sessions controlling the same character. NPCs do not
+    # have a player session; Evennia bots with a session must not occupy seats.
+    return {
+        p for s in SESSION_HANDLER.get_sessions() if (p := s.get_puppet())
+        and p.location and not getattr(p.account, "db_is_bot", False)
+    }
+
+
+def room_capacity(number):
+    limit = settings.STORM_ROOM_CAPACITIES.get(number, settings.STORM_ROOM_CAPACITY)
+    return min(limit, settings.STORM_LINE_CAPACITY)
+
+
+def occupancy(region, number, exclude=None):
+    """Take one snapshot of line loads and loads of a particular room on each line."""
+    totals, rooms = Counter(), Counter()
+    for player in online():
+        if player == exclude:
+            continue
+        where = place(player.location)
+        if where and where.region == region:
+            totals[where.line] += 1
+            if where.number == number:
+                rooms[where.line] += 1
+    return totals, rooms
 
 
 def counts(region, exclude=None):
-    return Counter(
-        where.line for player in online() if player != exclude
-        and (where := place(player.location)) and where.region == region
-    )
+    return occupancy(region, None, exclude)[0]
 
 
 def _original(number):
@@ -83,8 +107,9 @@ def _objects(key):
 
 @transaction.atomic
 def _build(region, line):
-    items = build_region("coast" if region == "coast" else "castle", f"{region}:{line}")
-    items[9 if region == "coast" else 29].tags.add(region, category="storm_root")
+    template = "castle" if region == "party" else region
+    items = build_region(template, f"{region}:{line}")
+    items[PUBLIC_ROOMS[template][0]].tags.add(region, category="storm_root")
     return items
 
 
@@ -92,15 +117,24 @@ def available(region):
     return sorted({1, *_roots(region)})
 
 
-def _public(region, number, character, preferred=1):
-    load = counts(region, exclude=character)
-    lines = available(region)
-    for line in sorted(lines, key=lambda n: n != preferred):
-        if load[line] < settings.STORM_LINE_CAPACITY:
+def _public(character, room, target):
+    # Resolve before move hooks. Ordinary same-line steps still need a room
+    # check, but do not need to enumerate or load any other map copies.
+    totals, rooms = occupancy(target.region, target.number, exclude=character)
+    limit = room_capacity(target.number)
+
+    def fits(line):
+        return rooms[line] < limit and totals[line] < settings.STORM_LINE_CAPACITY
+
+    if fits(target.line):
+        return room
+    lines = available(target.region)
+    for line in lines:
+        if fits(line):
             if line == 1:
-                return _original(number)
-            return _objects(f"{region}:{line}")[number]
-    return _build(region, lines[-1] + 1)[number]
+                return _original(target.number)
+            return _objects(f"{target.region}:{line}")[target.number]
+    return _build(target.region, lines[-1] + 1)[target.number]
 
 
 def _instance(key, number):
@@ -186,28 +220,33 @@ def destination(character, room, move_type):
     if not target:
         return room
     current = place(character.location) if move_type != "login" else None
-    if current and current.key == target.key and move_type != "party_enter":
-        # Exits inside a copy are already wired to the correct physical room.
-        return room
+    same_copy = current and current.key == target.key
     if target.region == "party":
+        if same_copy:
+            return room
         key = parties.party_id(character)
-        if not key:
-            return _public("castle", 29, character)
-        return _instance(key, target.number)
-    if target.region == "castle" and target.number == 29 and move_type not in (
-        "login", "party_exit", "line"
-    ):
+        if key:
+            return _instance(key, target.number)
+        room = _original(29)
+        target = place(room)
+    # A threshold inside a cloned tomb immediately routes to the real room
+    # (tomb or dungeon). It has no independent public destination.
+    if target.number not in REGION_OF:
+        return room
+    if (target.region == "castle" and target.number == 29
+            and (not same_copy or move_type == "party_enter")
+            and move_type not in ("login", "party_exit", "line")):
         if key := parties.party_id(character):
             return _instance(key, 29)
     if move_type == "line":
-        # The command checks exact line capacity. Never reroute a manual choice.
+        # The command checks the exact public destination synchronously.
         return room
-    return _public(target.region, target.number, character, preferred=target.line)
+    return _public(character, room, target)
 
 
 def switch(character, selection):
     here = place(character.location)
-    if not here or here.region == "party":
+    if not here or here.region not in ("coast", "castle"):
         return "请在海岸或公共古堡的残破门楼换线。"
     if here.region == "castle" and here.number != 29:
         return "请先回到残破门楼再换线。"
@@ -228,7 +267,10 @@ def switch(character, selection):
         return "你已经在这条线上了。"
     if line not in available(here.region):
         return "找不到这条线。输入「分线」查看可用线路。"
-    if counts(here.region)[line] >= settings.STORM_LINE_CAPACITY:
+    totals, rooms = occupancy(here.region, here.number, exclude=character)
+    if rooms[line] >= room_capacity(here.number):
+        return "这条线的目标房间已满，请选择其他线路。"
+    if totals[line] >= settings.STORM_LINE_CAPACITY:
         return "这条线已满，请选择其他线路。"
     room = (_original(here.number) if line == 1
             else _objects(f"{here.region}:{line}")[here.number])

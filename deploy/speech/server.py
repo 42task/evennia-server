@@ -1,4 +1,4 @@
-"""Local speech process. Only the Portal can reach /prepare."""
+"""Local speech process. Only local game processes can reach /prepare."""
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -60,7 +60,7 @@ class Grants:
                                       or not re.fullmatch("[0-9a-f]{64}", grant)):
             raise Reject(400)
         if (not isinstance(subject, str) or not re.fullmatch("[0-9a-f]{64}", subject)
-                or mode not in ("control", "world") or not isinstance(actions, list)
+                or mode not in ("control", "world", "unity") or not isinstance(actions, list)
                 or (mode == "control" and actions) or len(actions) > 64
                 or not all(isinstance(a, str) and a.isprintable() and 0 < len(a) <= 80 for a in actions)):
             raise Reject(400)
@@ -153,8 +153,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise Reject(503) from None
             if self.cancelled() or not transcript:
                 raise Reject(422)
-            options = {"storytelling": True} if ticket.dispatch else {}
-            command = classify(transcript, ticket.actions, **options) if ticket.mode == "world" else ""
+            options = {"storytelling": True} if ticket.dispatch or ticket.mode == "unity" else {}
+            command = classify(transcript, ticket.actions, **options) if ticket.mode in ("world", "unity") else ""
             result = result_fields(transcript, command)
             if not dispatch.submit(ticket, result, self.cancelled):
                 raise Reject(409)

@@ -21,22 +21,21 @@ from twisted.python.failure import Failure
 from twisted.web.resource import Resource
 from twisted.web.server import NOT_DONE_YET
 
-from mini.rooms import allowed_glasses_command
-from mini.travelers import TRAVELER_FIELDS, valid_traveler
+from mini.rooms import ROOM_LIMIT, allowed_glasses_command
+from mini.travelers import TRAVELER_FIELDS, unique_fields, valid_traveler
 from server.conf.mini_identity import (
     LoginError, device_digest, guest_identity, verify_glasses, verify_mini,
 )
 from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
 
 
-ROOM_LIMIT = 16 * 1024
 RECHECK_SECONDS = 45
 SPEECH_WORKERS = 4
 SPEECH_DEADLINE = 2
 # One ticket can wait 60s, record 95s, then wait up to 25s for a final.
 SPEECH_DISPATCH_TTL = 60 + 95 + 25
 SPEECH_COMMON = ("看", "背包", "状态", "在线")
-SPEECH_MANUAL = ("离开教学", "重新开始", "返回大厅", "结束旅程", "帮助", "提示")
+SPEECH_MANUAL = ("离开教学", "重新开始", "返回大厅", "结束旅程", "接替守夜", "放弃", "分线", "帮助", "提示")
 
 
 class GuestLimit:
@@ -62,13 +61,6 @@ class GuestLimit:
 
 def _address(request):
     return request.getHeader("x-forwarded-for") or request.getClientAddress().host
-
-
-def _unique(pairs):
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise ValueError
-    return data
 
 
 def _prepare_speech(subject, mode, actions, *, dispatch=None):
@@ -459,7 +451,7 @@ class MiniResource(Resource):
         body = request.content.read(4097)
         if len(body) > 4096:
             return _reply(request, 400)
-        data = json.loads(body, object_pairs_hook=_unique)
+        data = json.loads(body, object_pairs_hook=unique_fields)
         if not isinstance(data, dict):
             return _reply(request, 400)
         device = ""
@@ -532,11 +524,11 @@ class MiniResource(Resource):
         body = request.content.read(513)
         if len(body) > 512:
             return _reply(request, 400)
-        data = json.loads(body, object_pairs_hook=_unique)
+        data = json.loads(body, object_pairs_hook=unique_fields)
         if not isinstance(data, dict) or set(data) != {"command"}:
             return _reply(request, 400)
         command = data["command"]
-        if (not allowed_glasses_command(command) or command.startswith(("说 ", "掌柜 "))
+        if (not allowed_glasses_command(command) or command.startswith(("说 ", "掌柜 ", "换线 "))
                 or command in SPEECH_MANUAL
                 or (command not in SPEECH_COMMON and command not in session._speech_actions)):
             return _reply(request, 403)

@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import evennia
 
 from mini import test_rooms
-from server.conf.inputfuncs import coast_room
+from server.conf.inputfuncs import coast_room, coast_voice, coast_speech
 from world import atlas, endings, lines, parties
 from world.coast_board import coast_board
 from world.tutorial.mob import Mob
@@ -23,6 +23,45 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         session.get_puppet.return_value = player
         coast_room(session)
         return json.loads(session.data_out.call_args.kwargs["coast_room"])
+
+    def test_unity_and_glasses_share_visible_profiles_and_party_outfits(self):
+        from mini.travelers import COLORS
+
+        leader = self.eye.puppet
+        ally = self.join("b", "wechat-mini").puppet
+        outsider = self.join("c").puppet
+        self.send("衣色 海蓝")
+        self.send("衣色 非法值")
+        self.assertEqual(self.card_view()["color"], "海蓝")
+        parties.invite(leader, ally)
+        parties.reply(ally, True)
+        parties.create(outsider)
+        frame = self.card_view()
+        self.assertEqual(frame["players"], [p["name"] for p in frame["profiles"]])
+        self.assertEqual(frame["profiles"], self.view()["profiles"])
+        team = frame["partyColor"]
+        self.assertIn(team, COLORS)
+        profiles = {p["name"]: p for p in frame["profiles"]}
+        self.assertTrue(profiles[ally.key]["teammate"])
+        self.assertEqual(profiles[ally.key]["partyColor"], team)
+        self.assertNotIn("color", profiles[ally.key])
+        self.assertNotIn("teammate", profiles[outsider.key])
+        self.assertNotEqual(profiles[outsider.key]["partyColor"], team)
+        self.assertNotIn(parties.party_id(leader), json.dumps(frame))
+        self.send("衣色 藤紫")
+        self.assertEqual(self.card_view()["color"], "藤紫")
+        self.assertEqual(self.card_view()["partyColor"], team)
+        self.assertIn(f"身穿{team}色", leader.get_display_desc(ally))
+        parties.leave(leader)
+        self.assertEqual(self.card_view(ally)["partyColor"], team)
+        self.assertNotIn("partyColor", self.card_view())
+        self.assertIn("身穿藤紫色", leader.get_display_desc(ally))
+        self.assertEqual(next(p for p in self.card_view(ally)["profiles"]
+                              if p["name"] == leader.key)["color"], "藤紫")
+        self.handler.disconnect(self.eye)
+        self.eye = self.join("a")
+        self.assertEqual(self.view()["color"], "藤紫")
+        self.assertNotIn("partyColor", self.view())
 
     def test_atlas_records_arrivals_not_previews_or_client_claims(self):
         self.eye.protocol_key = "websocket"
@@ -83,11 +122,12 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         self.assertIsNone(atlas.room_number(None))
         self.assertIsNone(atlas.room_number(self.eye.puppet))
 
-    def test_ending_cards_are_private_and_collected_once_per_journey(self):
+    def test_ending_cards_are_private_and_collected_once_per_kind(self):
         self.eye.protocol_key = "websocket"
         player = self.eye.puppet
         friend = self.join("b").puppet
         self.assertEqual(self.card_view()["endingCards"], [])
+        self.assertNotIn("endingVisit", self.card_view())
         self.assertTrue(self.card_view()["canGiveUp"])
         self.send("接替守夜")
         self.assertEqual(self.view()["place"], "风暴海崖")
@@ -96,27 +136,47 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         self.assertFalse(self.card_view()["canGiveUp"])
         self.assertEqual(self.card_view()["endingCards"][0]["id"], "farewell")
         self.assertFalse(self.card_view()["endingCards"][0]["good"])
+        self.assertEqual(self.card_view()["endingVisit"], {"id": "farewell", "new": True})
+        self.assertNotIn("endingVisit", self.card_view(friend))
+        self.assertNotIn("endingVisit", self.view())
+        wrong = Mock(protocol_key="websocket", logged_in=True, account=friend.account)
+        wrong.get_puppet.return_value = player
+        coast_room(wrong)
+        denied = json.loads(wrong.data_out.call_args.kwargs["coast_room"])
+        self.assertNotIn("endingCards", denied)
+        self.assertNotIn("endingVisit", denied)
         self.send("重新开始")
+        self.assertNotIn("endingVisit", self.card_view())
         self.send("离开教学")
         self.assertEqual(self.card_view()["endingTotal"], 1)
+        self.assertNotIn("endingVisit", self.card_view())
         self.send("重新开始")
         self.send("开始冒险")
         tomb, = evennia.search_object("tut#15")
-        for index, command in enumerate(("结束旅程", "接替守夜", "结束旅程"), start=2):
+        for command, key, is_new in (("结束旅程", "escape", True),
+                                     ("接替守夜", "freed", True),
+                                     ("结束旅程", "escape", False)):
             player.move_to(tomb, quiet=True)
             self.send("接替守夜")
             self.assertEqual(player.location, tomb)
             self.assertNotIn("接替守夜", self.card_view()["actions"])
             self.send("取武器")
             self.assertIn("接替守夜", self.card_view()["actions"])
-            self.assertEqual(self.card_view()["endingTotal"], index - 1)
+            before = self.card_view()["endingTotal"]
+            self.output.reset_mock()
             self.send(command)
             self.assertEqual(self.view()["place"], "旅途终章")
+            self.assertTrue(any(f"结局「{endings.CARDS[key][0]}」" in str(call.kwargs.get("text"))
+                                for call in self.output.call_args_list if call.args[0] is self.eye))
+            for _ in range(2):
+                self.assertEqual(self.card_view()["endingVisit"], {"id": key, "new": is_new})
+            self.assertNotIn("endingVisit", self.card_view(friend))
             # Evennia can deliver a receive hook again on re-login. Repeated
             # inputs and snapshots must not duplicate a reward either.
             player.location.at_object_receive(player, None)
             self.send(command)
-            self.assertEqual(self.card_view()["endingTotal"], index)
+            self.assertNotIn("endingVisit", self.card_view())
+            self.assertEqual(self.card_view()["endingTotal"], before + int(is_new))
             self.send("返回大厅")
             self.send("教学之旅")
             self.send("开始冒险")
@@ -124,17 +184,31 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         player.account.attributes.reset_cache()
         cards = self.card_view()["endingCards"]
         self.assertEqual([(c["id"], c["count"], c["good"]) for c in cards],
-                         [("escape", 2, False), ("freed", 1, True), ("farewell", 1, False)])
+                         [("freed", 1, True), ("escape", 1, False), ("farewell", 1, False)])
         self.assertTrue(all(len(c["description"]) <= 18 for c in cards))
         other = self.card_view(friend)
         self.assertEqual(other["endingCards"], [])
         self.assertEqual(other["endingTotal"], 0)
-        self.assertTrue(all(isinstance(name, str) for name in other["players"]))
+        self.assertNotIn("endingCards", other["profiles"][0])
         self.assertNotIn("endingCards", self.view())
-        wrong = Mock(protocol_key="websocket", logged_in=True, account=friend.account)
-        wrong.get_puppet.return_value = player
-        coast_room(wrong)
-        self.assertNotIn("endingCards", json.loads(wrong.data_out.call_args.kwargs["coast_room"]))
+
+    def test_repeat_ending_preserves_legacy_album_and_only_lasts_for_this_visit(self):
+        self.eye.protocol_key = "websocket"
+        player = self.eye.puppet
+        player.account.db.storm_ending_cards = {"escape": 3, "farewell": 7}
+        self.send("放弃")
+        self.assertEqual(self.card_view()["endingVisit"], {"id": "farewell", "new": False})
+        player.account.attributes.reset_cache()
+        self.assertEqual(self.card_view()["endingTotal"], 10)
+        self.assertEqual(list(player.account.db.storm_ending_cards.items()),
+                         [("escape", 3), ("farewell", 7)])
+        outro = player.location
+        self.send("重新开始")
+        self.assertNotIn("endingVisit", self.card_view())
+        # A scripted transfer can bypass OutroRoom's receive hook altogether.
+        player.move_to(outro, quiet=True, move_hooks=False)
+        self.assertEqual(player.location, outro)
+        self.assertNotIn("endingVisit", self.card_view())
 
     def test_ghost_credit_is_local_to_the_party_and_one_journey(self):
         self.eye.protocol_key = "websocket"
@@ -311,3 +385,92 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         snapshot = json.loads(session.data_out.call_args.kwargs["coast_room"])
         self.assertNotIn("voiceRoom", snapshot)
         self.assertEqual(snapshot["board"], self.board())
+
+    @patch.dict("os.environ", {"ROKID_VOICE_ROOM": "1"})
+    def test_websocket_voice_checks_real_location_and_session(self):
+        session = Mock(protocol_key="websocket", logged_in=True)
+        session.get_puppet.return_value = self.eye.puppet
+        session.account = self.eye.account
+        coast_room(session, "voice")
+        snapshot = json.loads(session.data_out.call_args.kwargs["coast_room"])
+        self.assertEqual(snapshot["voiceRoom"], self.view()["voiceRoom"])
+        self.assertNotIn("token", snapshot)
+        request = snapshot["voiceRoom"] + ":" + "1" * 32
+        session.data_out.reset_mock()
+        for protocol, logged, puppet in (("telnet", True, self.eye.puppet),
+                                         ("websocket", False, self.eye.puppet),
+                                         ("websocket", True, None)):
+            session.protocol_key, session.logged_in = protocol, logged
+            session.get_puppet.return_value = puppet
+            coast_voice(session, request)
+        session.get_puppet.return_value = self.eye.puppet
+        coast_voice(session, "forged")
+        session.data_out.assert_not_called()
+
+        def ask():
+            coast_voice(session, request)
+            return json.loads(session.data_out.call_args.kwargs["coast_voice"])
+
+        with patch.dict("os.environ", {"AGORA_APP_CERTIFICATE": ""}):
+            self.assertEqual(ask()["error"], "unconfigured")
+        with patch.dict("os.environ", {
+            "AGORA_APP_ID": "a" * 32, "AGORA_APP_CERTIFICATE": "b" * 32,
+            "AGORA_WHIP_BASE_URL": "https://ap-webrtc-whip.ap.sd-rtn.com",
+        }):
+            grant = ask()
+            self.assertEqual(grant["channel"], snapshot["voiceRoom"])
+            self.assertEqual(grant["request"], "1" * 32)
+            self.assertEqual(grant["ttl"], 120)
+            self.assertEqual(grant["uid"], ask()["uid"])
+            self.assertNotIn("b" * 32, str(grant))
+            self.send("踏上吊桥")
+            with patch("server.conf.room_voice.issue_voice") as issue:
+                self.assertEqual(ask()["error"], "room")
+                for _ in range(8):
+                    ask()
+                self.assertEqual(ask()["error"], "rate")
+                issue.assert_not_called()
+
+    def test_glasses_owner_receives_line_and_private_album(self):
+        other = self.join("b")
+        first = self.packets(self.eye)[-1]
+        self.assertEqual((first["line"], first["capacity"]), (1, 5))
+        self.assertEqual(first["endingCards"], [])
+        self.send("放弃")
+        self.clock.advance(2)
+        card = self.packets(self.eye)[-1]
+        self.assertEqual(card["endingVisit"], {"id": "farewell", "new": True})
+        self.assertFalse(card["canGiveUp"])
+        self.assertEqual(self.packets(other)[-1]["endingCards"], [])
+        self.assertNotIn("endingVisit", self.packets(other)[-1])
+
+    @patch.dict("os.environ", {"STORM_SPEECH": "1"})
+    @patch("server.conf.websocket_speech.threads.deferToThread")
+    def test_unity_private_turn_requires_owner_and_current_room(self, defer):
+        from twisted.internet.defer import Deferred
+
+        nonce = "2" * 32
+        session = Mock(protocol_key="websocket", logged_in=True, account=self.eye.account)
+        session.get_puppet.return_value = self.eye.puppet
+        coast_speech(session, "bad")
+        session.account = self.join("b").account
+        coast_speech(session, nonce)
+        defer.assert_not_called()
+        session.account = self.eye.account
+        task = defer.return_value = Deferred()
+        coast_speech(session, nonce)
+        _, subject, mode, actions = defer.call_args.args
+        self.assertRegex(subject, r"^[a-f0-9]{64}$")
+        self.assertEqual(mode, "unity")
+        self.assertIn("爬树", actions)
+        self.assertNotIn("放弃", actions)
+        self.assertEqual(defer.call_args.kwargs, {})
+        task.callback("c" * 64)
+        self.assertEqual(json.loads(session.data_out.call_args.kwargs["coast_speech"]),
+                         {"request": nonce, "token": "c" * 64})
+        session.data_out.reset_mock()
+        task = defer.return_value = Deferred()
+        coast_speech(session, nonce)
+        self.send("踏上吊桥")
+        task.callback("d" * 64)
+        session.data_out.assert_not_called()

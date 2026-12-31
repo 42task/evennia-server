@@ -8,7 +8,8 @@ from evennia.utils.utils import make_iter
 from commands.social import CmdChannel, CmdPage
 from commands.lines import LINE_HELP
 from commands.parties import PARTY_HELP
-from world import lines
+from mini.travelers import COLORS
+from world import lines, parties
 from world.dialogue import item_refusal
 
 
@@ -20,7 +21,7 @@ GUIDE = """|c风暴海崖 · 冒险指南|n
 |w交谈|n　说 你好、动作 挥了挥手、耳语 人物 = 内容
 |w交流|n　在线、频道、私信、帮助 频道、帮助 私信
 |w同行|n　分线、换线 角色名、邀请 角色名、队伍、帮助 组队
-|w偏好|n　设置、样式、颜色、别名、权限
+|w偏好|n　设置、样式、颜色、衣色、别名、权限
 |w旅途|n　帮助 战斗、帮助 解谜、帮助 掌柜、帮助 账号
 |w离开|n　放弃 会结束本次教学。退出游戏 可断开连接。
 输入指令后按回车。动词和目标之间可以留空格。"""
@@ -88,6 +89,22 @@ class CmdUnknown(Command):
         self.msg("这里没有这条指令。输入 |w帮助|n 查看用法。")
 
 
+class CmdOutfit(Command):
+    """用「衣色 海蓝」选择个人衣色。组队期间优先显示队色。"""
+
+    key = "衣色"
+    arg_regex = r"\s|$"
+
+    def func(self):
+        color = self.args.strip()
+        if color not in COLORS:
+            self.msg("输入「衣色 海蓝」更换衣服颜色。可选颜色有" + "、".join(COLORS) + "。")
+            return
+        self.caller.db.storm_color = color
+        team = parties.color(parties.party_id(self.caller))
+        self.msg(f"个人衣色已设为{color}。" + (f"目前穿{team}队服，离队后换回个人衣色。" if team else ""))
+
+
 class CmdStatus(Command):
     key = "状态"
     aliases = ["位置", "生命", "status"]
@@ -100,6 +117,12 @@ class CmdStatus(Command):
         stance = "格挡中" if char.db.combat_parry_mode else "正常"
         area = lines.place(char.location)
         suffix = f"\n{area.label}" if area else ""
+        if char.db.storm_identity:
+            suffix += f"\n身份　{char.db.storm_identity}"
+        if team := parties.color(parties.party_id(char)):
+            suffix += f"\n队色　{team}"
+        elif char.db.storm_color:
+            suffix += f"\n衣色　{char.db.storm_color}"
         if char.db.storm_avatar:
             suffix += f"\n形象　{char.get_display_desc(char)}"
         self.msg(f"|c{char.get_display_name(char)}|n　{place}\n生命　{health}　　姿态　{stance}{suffix}")

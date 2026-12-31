@@ -57,13 +57,7 @@ def _wall(board, wall):
                           exitOpen=bool(wall.db.exit_open))
 
 
-def coast_board(viewer, snapshot):
-    """Augment the same viewer's glasses_room result without altering it."""
-    board = {"v": 1, "visible": False, "exits": [], "objects": [], "ghostAlive": False}
-    room = viewer.location
-    # A null player list is the visibility sentinel, distinct from an empty room.
-    if not room or snapshot.get("players") is None:
-        return board
+def add_line_info(room, board):
     where = lines.place(room)
     if where:
         # Do not expose the private instance key or any hidden occupants.
@@ -72,6 +66,17 @@ def coast_board(viewer, snapshot):
             board["capacity"] = parties.capacity()
         else:
             board["line"] = where.line
+            board["capacity"] = lines.room_capacity(where.number)
+
+
+def coast_board(viewer, snapshot):
+    """Augment the same viewer's glasses_room result without altering it."""
+    board = {"v": 1, "visible": False, "exits": [], "objects": [], "ghostAlive": False}
+    room = viewer.location
+    # A null player list is the visibility sentinel, distinct from an empty room.
+    if not room or snapshot.get("players") is None:
+        return board
+    add_line_info(room, board)
     if isinstance(room, rooms.BridgeRoom):
         board["visible"] = True
         _bridge(board, viewer, room)

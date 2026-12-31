@@ -199,6 +199,13 @@ class TicketTests(unittest.TestCase):
                 control = post("/prepare", {**self.data, "mode":"control", "actions":[]}, 200)
                 self.assertEqual(post("/turn", clip, 200, control["token"])["command"], "")
                 self.assertEqual(match.call_count, 1)
+                unity = post("/prepare", {**self.data, "mode":"unity"}, 200)
+                match.return_value = "旁白：风吹走了你的帽子。"
+                result = post("/turn", clip, 200, unity["token"])
+                match.assert_called_with("我想上树", ["爬树"], storytelling=True)
+                self.assertEqual(result.get("narration"), "风吹走了你的帽子。")
+                self.assertNotIn("submitted", result)
+                post("/turn", clip, 401, unity["token"])
                 stt.return_value = ""
                 post("/turn", clip, 422, post("/prepare", self.data, 200)["token"])
                 stt.side_effect = TimeoutError("no details may escape")
