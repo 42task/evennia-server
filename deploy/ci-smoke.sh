@@ -6,15 +6,17 @@ commit=${2:?expected revision}
 python=${PYTHON:-python3}
 # Keep the existing 13-player glasses check on a single line by default.
 capacity=${STORM_TEST_LINE_CAPACITY:-30}
+node --test deploy/webproxy/connection.test.mjs
 PYTHONPATH=deploy "$python" -B -m unittest discover -s deploy/speech -p 'test_*.py'
 docker run --rm --network none --platform linux/amd64 --entrypoint python \
   -e DJANGO_SETTINGS_MODULE=evennia.settings_default \
   -v "$PWD/mygame/server/conf/test_speech_ticket.py:/opt/evennia/mygame/server/conf/test_speech_ticket.py:ro" \
+  -v "$PWD/mygame/server/conf/test_route.py:/opt/evennia/mygame/server/conf/test_route.py:ro" \
   -v "$PWD/mygame/server/conf/test_guest.py:/opt/evennia/mygame/server/conf/test_guest.py:ro" \
   "$image" -B -c 'from django.conf import settings
 import unittest
 settings.SECRET_KEY = "disposable-guest-tests"
-unittest.main(module=None)' server.conf.test_speech_ticket server.conf.test_guest
+unittest.main(module=None)' server.conf.test_speech_ticket server.conf.test_guest server.conf.test_route
 run_id="mud-check-$$"
 db="$run_id-db"
 game="$run_id-game"

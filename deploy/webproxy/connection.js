@@ -1,28 +1,113 @@
-// Keep the stock Evennia emitter and interface. This deployment exposes a
-// single WebSocket route, not the built-in site-wide AJAX fallback.
+// Keep the stock Evennia emitter and interface. Only production may switch
+// hosts. A development, preview or local page must stay on its own origin.
 (() => {
     "use strict";
-    const endpoint = new URL(document.documentElement.dataset.websocketUrl);
-    endpoint.host = location.host;
-    endpoint.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    let socket;
+    const hosts = ["g.4mr.cn", "g0.4mr.cn", "g1.4mr.cn"];
+    const production = location.protocol === "https:" && hosts.includes(location.host);
+    const endpoints = production
+        ? hosts.map(host => "wss://" + host + "/mud/ws")
+        : [(location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/mud/ws"];
+    let socket, timer, ready = false, stopped = true, failures = 0, notified = false;
+    const clear = () => { clearTimeout(timer); timer = undefined; };
+    function retire() {
+        clear();
+        clearTimeout(heartbeat);
+        const old = socket;
+        socket = undefined;
+        ready = false;
+        old?.close();
+    }
+    function lost(index, normal = false) {
+        const established = ready;
+        retire();
+        if (normal) stopped = true;
+        if (!stopped) {
+            // An established connection starts a fresh round at F. Failed
+            // handshakes advance to the next host without replaying input.
+            const next = established ? 0 : (index + 1) % endpoints.length;
+            const delay = next ? 150 : Math.min(15000, 750 * 2 ** Math.min(failures++, 5));
+            timer = setTimeout(() => dial(next), delay + Math.random() * 250);
+        }
+        if (!notified || stopped) {
+            notified = true;
+            Evennia.emit("connection_close", ["websocket"], {retrying: !stopped});
+        }
+    }
+    let heartbeat;
+    function watch(ws, index) {
+        clearTimeout(heartbeat);
+        heartbeat = setTimeout(() => {
+            if (socket !== ws) return;
+            heartbeat = setTimeout(() => { if (socket === ws) lost(index); }, 12000);
+            try { ws.send(JSON.stringify(["coast_ping", [], {}])); }
+            catch { lost(index); }
+        }, 30000);
+    }
+    function dial(index) {
+        clear();
+        if (stopped || socket) return;
+        let ws;
+        try {
+            ws = socket = new WebSocket(endpoints[index], "v1.evennia.com");
+        } catch {
+            lost(index);
+            return;
+        }
+        // A TLS upgrade alone does not prove that the game is responding.
+        timer = setTimeout(() => { if (socket === ws) lost(index); }, 6500);
+        ws.onclose = event => {
+            if (socket === ws) lost(index, ready && [1000, 1008].includes(event.code));
+        };
+        ws.onerror = () => { if (socket === ws) lost(index); };
+        ws.onmessage = event => {
+            if (socket !== ws) return;
+            let packet;
+            try { packet = JSON.parse(event.data); } catch { return; }
+            if (!Array.isArray(packet) || typeof packet[0] !== "string" ||
+                !Array.isArray(packet[1]) || !packet[2] || typeof packet[2] !== "object") return;
+            if (!ready) {
+                ready = true;
+                clear();
+                // Keep flapping connections from retrying in a tight loop.
+                timer = setTimeout(() => { failures = 0; }, 15000);
+                notified = false;
+                Evennia.emit("connection_open", ["websocket"], {});
+            }
+            watch(ws, index);
+            if (packet[0] !== "coast_pong") Evennia.emit(...packet);
+        };
+    }
     const connection = {
-        isOpen: () => socket?.readyState === WebSocket.OPEN,
+        isOpen: () => ready && socket?.readyState === WebSocket.OPEN,
+        isRetrying: () => !stopped && !ready,
         connect() {
-            if (socket && socket.readyState !== WebSocket.CLOSED) return;
-            socket = new WebSocket(endpoint, "v1.evennia.com");
-            socket.onopen = () => Evennia.emit("connection_open", ["websocket"], {});
-            socket.onclose = () => Evennia.emit("connection_close", ["websocket"], {});
-            socket.onmessage = event => Evennia.emit(...JSON.parse(event.data));
+            if (socket || timer !== undefined) return;
+            stopped = false;
+            notified = false;
+            failures = 0;
+            dial(0);
         },
         msg(data) {
             if (this.isOpen()) socket.send(JSON.stringify(data));
         },
         close() {
+            stopped = true;
             this.msg(["websocket_close", [], {}]);
-            socket?.close();
+            retire();
         },
     };
+    window.addEventListener("online", () => {
+        if (!stopped && !socket) dial(0);
+    });
+    let resume = false;
+    window.addEventListener("pagehide", () => {
+        resume = !stopped;
+        stopped = true;
+        retire();
+    });
+    window.addEventListener("pageshow", event => {
+        if (event.persisted && resume) connection.connect();
+    });
     Evennia.debug = false;
     Evennia.init({connection});
     $(connection.connect);

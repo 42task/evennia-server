@@ -105,7 +105,7 @@ class StreamTests(unittest.TestCase):
                              ("/prepare", None), ("/stream", "https://example.org")]:
             with self.assertRaises(InvalidStatus):
                 self.connect(path, origin)
-        for origin in [None, "null", "https://g.4mr.cn"]:
+        for origin in [None, "null", "https://g.4mr.cn", "https://g0.4mr.cn", "https://g1.4mr.cn"]:
             with self.connect(origin=origin) as ws:
                 self.start(ws, "0" * 64, 401)
         self.asr.assert_not_called()

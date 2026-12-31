@@ -50,6 +50,8 @@ def _profile(client, endpoint, authorization):
         raise LoginError(401)
     if response.status == 429:
         raise LoginError(429)
+    if response.status in (408, 500, 502, 503, 504):
+        raise _Unavailable()
     if response.status != 200:
         raise LoginError(503)
     raw = response.read(65537)
@@ -72,24 +74,40 @@ def _subject(user):
     return salted_hmac("g.4mr.cn:mini:v1", uid, algorithm="sha256").hexdigest()
 
 
+class _Unavailable(Exception):
+    """Only a temporary issuer failure allows a read from the next host."""
+
+
+def _lookup(read):
+    # Only GETs to the three fixed Maya identities. Never follow a redirect,
+    # retry an authentication failure or combine replies from different hosts.
+    for host in ("g.4mr.cn", "g0.4mr.cn", "g1.4mr.cn"):
+        client = http.client.HTTPSConnection(host, timeout=4)
+        try:
+            return read(client)
+        except (_Unavailable, OSError, http.client.HTTPException):
+            continue
+        finally:
+            client.close()
+    raise LoginError(503)
+
+
 def verify_mini(authorization):
     """Called in a worker thread. Return only the stable, namespaced subject."""
-    client = http.client.HTTPSConnection("g.4mr.cn", timeout=4)
-    try:
+    def read(client):
         # /me alone accepts device tokens too. /me/bindings is mini-only, and
         # having zero bound devices is valid. Use the SAME bearer for both.
         info = _profile(client, "/api/v1/me/bindings", authorization)
         if not isinstance(info.get("items"), list):
             raise LoginError(503)
         return _subject(_profile(client, "/api/v1/me", authorization).get("user"))
-    finally:
-        client.close()
+
+    return _lookup(read)
 
 
 def verify_glasses(authorization, *, with_kind=False):
     """Accept only the issuer's game-specific, mutually exclusive session types."""
-    client = http.client.HTTPSConnection("g.4mr.cn", timeout=4)
-    try:
+    def read(client):
         info = _profile(client, "/api/v1/games/storm-coast/me", authorization)
         user = info.get("user")
         if info.get("gameId") != "storm-coast" or not isinstance(user, dict):
@@ -112,5 +130,5 @@ def verify_glasses(authorization, *, with_kind=False):
                 raise LoginError(403)
             subject = _subject(user)
         return (info["sessionKind"], subject) if with_kind else subject
-    finally:
-        client.close()
+
+    return _lookup(read)

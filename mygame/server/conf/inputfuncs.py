@@ -80,3 +80,8 @@ def coast_room(session, *args, **kwargs):
         add_to_snapshot(viewer, snapshot)
         snapshot["exploredRooms"] = explored_rooms(viewer)
     session.data_out(coast_room=json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
+
+
+def coast_ping(session, *args, **kwargs):
+    """Acknowledge a browser heartbeat without executing a game command."""
+    session.data_out(coast_pong="ok")

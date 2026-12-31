@@ -237,7 +237,7 @@ def serve(grants, port=4177):
 
     # Nginx terminates TLS. No cookies, query tokens, compression or wire logs.
     return listen(handle, "127.0.0.1", port, process_request=path,
-                  origins=[None, "null", "https://g.4mr.cn"], compression=None,
+                  origins=[None, "null", "https://g.4mr.cn", "https://g0.4mr.cn", "https://g1.4mr.cn"], compression=None,
                   ping_interval=None, open_timeout=3, close_timeout=1,
                   max_size=FRAME_LIMIT, max_queue=8, server_header=None,
                   logger=logging.Logger("private.speech", logging.CRITICAL + 1))

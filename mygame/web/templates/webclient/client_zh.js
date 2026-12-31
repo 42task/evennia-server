@@ -108,6 +108,10 @@
     const send = handler.onSend;
     handler.onSend = line => {
         if (Evennia.isConnected()) return send(line);
+        if (Evennia.connection?.isRetrying?.()) {
+            handler.onText(["正在自动重连，这条指令未发送。请在连接恢复后重新输入。"], {cls: "sys"});
+            return;
+        }
         if (window.confirm("与游戏的连接已断开。要重新连接吗？")) {
             handler.onText(["正在重新连接，请稍后再发送指令。"], {cls: "sys"});
             Evennia.connect();
@@ -115,7 +119,9 @@
     };
     handler.onConnectionClose = (args, kwargs) => {
         for (const plugin of Object.values(window.plugins)) plugin.onConnectionClose?.(args, kwargs);
-        handler.onText(["与游戏的连接已断开。按回车可以重新连接。"], {cls: "err"});
+        handler.onText([kwargs?.retrying
+            ? "连接中断，正在自动重连。切换线路后可能需要重新登录。"
+            : "与游戏的连接已断开。按回车可以重新连接。"], {cls: "err"});
     };
     plugins.defaultout.onUnknownCmd = () => {
         handler.onText(["客户端收到了无法处理的消息。"], {cls: "err"});
