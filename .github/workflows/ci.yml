@@ -4,6 +4,12 @@ on:
     branches: [develop, main, publish]
   pull_request:
   workflow_dispatch:
+    inputs:
+      seed:
+        description: "One-time channel installation on main only, in a supervised maintenance window"
+        type: choice
+        options: [none, g1, g0]
+        default: none
 permissions:
   contents: read
 concurrency:
@@ -14,11 +20,12 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -26,10 +33,16 @@ jobs:
         run: python -m pip install websockets==15.0.1
       - name: Validate isolated stack
         env:
+          WORLD_NODE: g0
+          F_EGRESS_IP: 192.0.2.1
           EVENNIA_DB_HOST: mysql
           EVENNIA_DB_PASSWORD: local-placeholder
           EVENNIA_SECRET_KEY: local-placeholder
-        run: docker compose -p evennia -f deploy/compose.portainer.yml config --quiet
+        run: |
+          docker compose -p evennia -f deploy/compose.portainer.yml config --quiet
+          for node in g0 g1; do
+            WORLD_NODE=$node docker compose -p evennia -f deploy/cluster/auto.yml config --images | grep -Fx "$IMAGE:world-$node"
+          done
       - name: Authenticate to Tencent Hong Kong
         if: github.event_name != 'pull_request' && github.repository == '42task/evennia-server'
         uses: docker/login-action@v4
@@ -42,7 +55,7 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF_NAME" =~ ^(main|publish)$ ]]; then
             docker pull "$IMAGE:sha-$GITHUB_SHA"
           else
-            docker build --platform linux/amd64 --provenance=false --build-arg GIT_COMMIT="$GITHUB_SHA" -t "$IMAGE:sha-$GITHUB_SHA" .
+            docker build --platform linux/amd64 --provenance=false --build-arg GIT_COMMIT="$GITHUB_SHA" --build-arg ROLLOUT_BASE="$(git rev-parse origin/publish)" -t "$IMAGE:sha-$GITHUB_SHA" .
           fi
           test "$(docker image inspect "$IMAGE:sha-$GITHUB_SHA" -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
       - name: Deploy isolated MySQL 8 environment, test gameplay, restart and resume
@@ -51,15 +64,35 @@ jobs:
         if: github.event_name != 'pull_request' && github.repository == '42task/evennia-server'
         env:
           GH_TOKEN: ${{ github.token }}
+          SEED: ${{ inputs.seed }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
           source="$IMAGE:sha-$GITHUB_SHA"
           tags=("$GITHUB_REF_NAME")
+          if [[ -n "$SEED" && "$SEED" != none ]]; then
+            test "$GITHUB_REF_NAME" = main
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            # Never seed both tags at once. Require a real world on the other host.
+            base=$(docker image inspect "$source" -f '{{index .Config.Labels "net.4mr.rollout-base"}}')
+            case "$SEED" in
+              g1) live=g0; wanted=$base ;;
+              g0) live=g1; wanted=$GITHUB_SHA ;;
+              *) exit 1 ;;
+            esac
+            test "$base" = "$(git rev-parse origin/publish)"
+            test "$base" != "$GITHUB_SHA"
+            python deploy/verify.py "https://g.4mr.cn/mud/" --commit "$wanted"
+            python deploy/cluster/bootstrap.py "$live" "$wanted"
+            tags=("world-$SEED")
+          fi
           case "$GITHUB_REF_NAME" in
             develop) docker push "$source" ;;
             main) ;;
-            publish) tags+=(latest) ;;
+            publish)
+              bash deploy/cluster/promote.sh
+              tags+=(latest)
+              ;;
             *) exit 1 ;;
           esac
           expected=$(docker image inspect --format '{{.Id}}' "$source")

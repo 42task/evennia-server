@@ -1,7 +1,7 @@
-# Automatic fencing. Deploy g1 first, then g0. Keep the existing stack variables.
+# Each host follows its own channel. See ROLLOUT.md for first installation.
 services:
   world:
-    image: ${GAME_IMAGE:-hkccr.ccs.tencentyun.com/gdgeek/evennia-server:publish}
+    image: hkccr.ccs.tencentyun.com/gdgeek/evennia-server:world-${WORLD_NODE:?required}
     platform: linux/amd64
     pull_policy: always
     restart: unless-stopped
@@ -15,6 +15,7 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
     networks: [game]
     environment:
+      WORLD_ROLLOUT: "1"
       WORLD_NODE: ${WORLD_NODE:?required}
       EVENNIA_DB_HOST: ${EVENNIA_DB_HOST:?required}
       EVENNIA_DB_PASSWORD: ${EVENNIA_DB_PASSWORD:?required}

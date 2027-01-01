@@ -28,3 +28,7 @@ def transcribe_stream(read, cancelled, partial) -> str:
     if read(4) != cycle * 180 or read(4) != b"" or cancelled():
         raise ValueError("incomplete PCM or missing end")
     return "我想爬上那棵老树。"
+
+
+def configured(env):
+    return True  # Local substitute never opens a provider connection.

@@ -30,6 +30,18 @@ class Ticket:
     dispatch: str | None = None
 
 
+def admission():
+    # The isolated RTC worker has no access to the game or database environment.
+    if os.environ.get("SPEECH_ROLLOUT_GUARD") == "1":
+        from rollout_gate import acquire
+        guard = acquire()
+        if guard is None:
+            raise Reject(503)
+        return guard
+    from contextlib import nullcontext
+    return nullcontext()
+
+
 class Grants:
     """One unused ticket per subject. Only uploads consume the daily budget."""
     def __init__(self, limit, concurrency=2):
@@ -40,6 +52,24 @@ class Grants:
         self.limit = limit
         self.day = self.used = 0
         self.retry = 0
+        self._admission = None
+
+    def _expire(self):
+        with self.lock:
+            now = time.monotonic()
+            self.pending = {k: t for k, t in self.pending.items() if t.expires > now}
+            if self.pending or self.active:
+                self._schedule()
+            else:
+                self._admission.close()
+                self._admission = None
+
+    def _schedule(self):
+        timer = threading.Timer(1, self._expire)
+        timer.daemon = True
+        timer.start()
+
+    admission = staticmethod(admission)
 
     def _check(self, subject):
         today = int(time.time() // 86400)
@@ -71,6 +101,15 @@ class Grants:
                             if t.expires > now and t.subject != subject}
             if len(self.pending) >= 128:
                 raise Reject(429)
+            # A player may still be recording locally after obtaining a WAV ticket.
+            if self._admission is None and os.environ.get("SPEECH_ROLLOUT_GUARD") == "1":
+                self._admission = admission()
+                try:
+                    self._schedule()
+                except Exception:
+                    self._admission.close()
+                    self._admission = None
+                    raise
             token = secrets.token_hex(32)
             self.pending[token] = Ticket(now + 60, subject, mode, actions, grant)
             return {"token": token}
@@ -163,6 +202,13 @@ class Handler(BaseHTTPRequestHandler):
             grants.finish(ticket, failed)
 
     def do_POST(self):
+        try:
+            with admission():
+                self._respond()
+        except Reject as exc:
+            self.send_error(exc.code)
+
+    def _respond(self):
         try:
             data = self.handle_post()
             code = 200

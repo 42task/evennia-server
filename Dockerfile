@@ -29,11 +29,14 @@ COPY deploy/webproxy/*.conf deploy/webproxy/connection.js /opt/evennia/deploy/we
 COPY deploy/runtime/*.py /opt/evennia/deploy/runtime/
 COPY --from=speech_build /build/vendor/ /opt/evennia/deploy/vendor/
 COPY deploy/speech/*.py /opt/evennia/deploy/speech/
+COPY mygame/server/conf/rollout_gate.py /opt/evennia/deploy/rollout_gate.py
 COPY deploy/check_speech_sdk.py /opt/evennia/deploy/
 RUN --network=none PYTHONPATH=/opt/evennia/deploy/vendor python /opt/evennia/deploy/check_speech_sdk.py
 COPY mygame/ ./
 ARG GIT_COMMIT=local
-LABEL org.opencontainers.image.revision=$GIT_COMMIT
+ARG ROLLOUT_BASE=none
+RUN printf '%s\n' "$ROLLOUT_BASE" > /opt/evennia/deploy/runtime/previous
+LABEL org.opencontainers.image.revision=$GIT_COMMIT net.4mr.rollout-base=$ROLLOUT_BASE
 RUN python -c 'import os,json; print(json.dumps(dict(gitCommit=os.environ["GIT_COMMIT"])))' > /opt/evennia/deploy/webproxy/version.json
 RUN test ! -e server/conf/secret_settings.py && test ! -e server/evennia.db3 && \
     touch server/conf/secret_settings.py && \

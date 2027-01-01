@@ -35,6 +35,8 @@ def start_speech():
         "AGORA_CUSTOMER_ID", "AGORA_CUSTOMER_SECRET",
     }}
     env.update(PYTHONPATH=os.pathsep.join((str(deploy), str(deploy / "vendor"))), HOME="/tmp")
+    if os.environ.get("WORLD_NODE"):
+        env["SPEECH_ROLLOUT_GUARD"] = "1"
     with matcher.channels() as fds:
         env["SPEECH_MATCH_FDS"] = " ".join(map(str, fds))
         return subprocess.Popen([sys.executable, "-B", "-m", "speech.server"], env=env, cwd="/tmp",

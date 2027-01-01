@@ -26,6 +26,7 @@ from mini.travelers import TRAVELER_FIELDS, unique_fields, valid_traveler
 from server.conf.mini_identity import (
     LoginError, device_digest, guest_identity, verify_glasses, verify_mini,
 )
+from server.conf.rollout_gate import join
 from server.conf.room_voice import MAX_UID, issue_voice, valid_channel
 
 
@@ -103,6 +104,10 @@ class MiniSession(Session):
 
     def __init__(self, resource, login, subject, device_authorization=None, traveler=None,
                  *, identity=None, guest_token=None):
+        # The login guard still covers the hand-off to this session guard.
+        self._admission = join()
+        if self._admission is None:
+            raise LoginError(503)
         self._guest = guest_token is not None
         protocol = "rokid-glasses" if device_authorization or self._guest else "wechat-mini"
         self.init_session(protocol, _address(login), resource.handler)
@@ -195,6 +200,7 @@ class MiniSession(Session):
         _reply(self.login, 503)
         self.login = None
         self.logged_in = False
+        self._admission.close()
         return True
 
     def poll(self, request, after):
@@ -473,6 +479,14 @@ class MiniResource(Resource):
             pending = self.verifying + sum(s.login is not None for s in self.active.values())
             if self.verifying >= 6 or pending >= 8 or len(self.active) + self.verifying >= 128:
                 return _reply(request, 503)
+            # Also protect a pending device/guest login while verification runs.
+            guard = join()
+            if guard is None:
+                return _reply(request, 503)
+            def finished(result):
+                guard.close()
+                return result
+            request.notifyFinish().addBoth(finished)
             if action == b"guest":
                 return self._guest_login(request, device, auth, traveler)
             self.verifying += 1

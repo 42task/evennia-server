@@ -227,7 +227,12 @@ def serve(grants, port=4177):
             return
         try:
             try:
-                _handle(ws, grants)
+                try:
+                    guard = grants.admission()
+                except Exception:
+                    raise Reject(503) from None
+                with guard:
+                    _handle(ws, grants)
             except Reject as exc:
                 _send(ws, type="error", status=exc.status)
             except TimeoutError:

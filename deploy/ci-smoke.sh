@@ -7,8 +7,10 @@ python=${PYTHON:-python3}
 # Keep the existing 13-player glasses check on a single line by default.
 capacity=${STORM_TEST_LINE_CAPACITY:-30}
 node --test deploy/webproxy/connection.test.mjs
+"$python" -B -m unittest discover -s deploy/cluster -p 'test_*.py'
+PYTHONPATH=deploy:mygame:mygame/server/conf "$python" -B deploy/test_rollout.py
 docker run --rm -i --network none --platform linux/amd64 --entrypoint python \
-  -e WORLD_NODE=g0 -e PYTHONPATH=/opt/evennia/deploy \
+  -e WORLD_NODE=g0 -e PYTHONPATH=/opt/evennia/deploy:/opt/evennia/mygame \
   "$image" -B - < deploy/test_ha.py
 docker run --rm -i --network none --platform linux/amd64 --entrypoint python \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=8m --cap-drop ALL \
@@ -32,9 +34,10 @@ cleanup() {
   if [ "$?" != 0 ]; then
     docker logs --tail 60 "$game" 2>&1 || true
   fi
-  docker container rm -f -v "$game" "$db" "$identity" >/dev/null 2>&1 || true
+  docker container rm -f -v "$game" "$db" "$identity" "$run_id-g0" "$run_id-g1" >/dev/null 2>&1 || true
   docker network rm "$run_id" >/dev/null 2>&1 || true
   rm -f "$state_dir/account.json" "$state_dir/cert.pem" "$state_dir/fixture.key"
+  rm -f "$state_dir/old.json" "$state_dir/new.json" "$state_dir/base" "$state_dir/g0.json" "$state_dir/g1.json"
   rmdir "$state_dir"
 }
 trap cleanup EXIT
@@ -59,6 +62,7 @@ for i in {1..90}; do
   sleep 1
 done
 docker exec "$db" mysqladmin --silent -h127.0.0.1 ping
+game_key=$(openssl rand -hex 32)
 docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
   --label stormcliff.multiplayer-test=true -e STORM_LINE_CAPACITY="$capacity" -e STORM_ROOM_CAPACITY="$capacity" \
   -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 640m \
@@ -66,7 +70,7 @@ docker run -d --platform linux/amd64 --network "$run_id" --name "$game" --init \
   -v "$state_dir/cert.pem:/cert.pem:ro" -e SSL_CERT_FILE=/cert.pem \
   -e STORM_SPEECH=1 -v "$PWD/deploy/fixture_speech.py:/opt/evennia/deploy/speech/provider.py:ro" \
   -e EVENNIA_DB_HOST="$db" -e EVENNIA_DB_PASSWORD=disposable-instance-only \
-  -e EVENNIA_SECRET_KEY="$(openssl rand -hex 32)" "$image" >/dev/null
+  -e EVENNIA_SECRET_KEY="$game_key" "$image" >/dev/null
 verify_round() {
   # Docker can reassign an ephemeral host port on restart.
   local origin
@@ -90,3 +94,28 @@ verify_round create
 docker restart -t 25 "$game" >/dev/null
 verify_round resume
 "$python" deploy/verify_multiplayer.py --disposable-game "$game"
+
+# Use the disposable schema above. No real world or upstream identity is involved.
+docker stop -t 25 "$game" >/dev/null
+printf '%s\n' 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' > "$state_dir/base"
+printf '%s\n' '{"gitCommit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}' > "$state_dir/old.json"
+printf '%s\n' '{"gitCommit":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}' > "$state_dir/new.json"
+chmod 644 "$state_dir/old.json" "$state_dir/new.json" "$state_dir/base"
+start_node() {
+  cp "$state_dir/$2.json" "$state_dir/$1.json"
+  docker run -d --platform linux/amd64 --network "$run_id" --name "$run_id-$1" --init \
+    --entrypoint python --label stormcliff.multiplayer-test=true -e WORLD_NODE="$1" -e WORLD_ROLLOUT=1 \
+    -p 127.0.0.1::8080 --cap-drop ALL --security-opt no-new-privileges --memory 896m \
+    --tmpfs /tmp:rw,noexec,nosuid,size=32m --pids-limit 192 \
+    -v "$state_dir/$1.json:/opt/evennia/deploy/webproxy/version.json:ro" \
+    -v "$state_dir/base:/opt/evennia/deploy/runtime/previous:ro" \
+    -e STORM_SPEECH=1 -v "$PWD/deploy/fixture_speech.py:/opt/evennia/deploy/speech/provider.py:ro" \
+    -e EVENNIA_DB_HOST="$db" -e EVENNIA_DB_PASSWORD=disposable-instance-only \
+    -e EVENNIA_SECRET_KEY="$game_key" "$image" /opt/evennia/deploy/runtime/ha.py >/dev/null
+}
+start_node g0 old
+start_node g1 old
+"$python" -B deploy/verify_handoff.py "$run_id" "$state_dir" || {
+  for n in g0 g1; do docker logs --tail 30 "$run_id-$n" || true; done
+  exit 1
+} < /dev/null
