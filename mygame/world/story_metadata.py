@@ -134,5 +134,16 @@ def annotate(value, source=None):
     for key in ("speaker", "name", "delivery", "event", "speech", "emotion", "animation", "outcome"):
         if source.get(key):
             story[key] = source[key]
+    # An optional response from the listener, separate from the NPC's
+    # animation. Neither quoted words nor the player's input can select it.
+    if kind == "dialogue" and role == "npc" and story["audience"] == "private" and story.get("speech"):
+        reaction = {
+            ("innkeeper", "talking"): "nod",
+            ("innkeeper", "map"): "puzzled",
+            ("ghost", "spirit"): "shake_head",
+            ("ghost", "murmur"): "puzzled",
+        }.get((story.get("speaker"), story.get("event")))
+        if reaction:
+            story["reaction"] = reaction
     _segments(text, story, commands)
     return text, {**meta, "story": story}

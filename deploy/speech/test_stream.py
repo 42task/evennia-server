@@ -68,7 +68,7 @@ class StreamTests(unittest.TestCase):
                     self.match.assert_not_called()
             finish(ws, 2880000)
             self.assertEqual(receive(ws), {"type": "final", "transcript": prefix + "我在哪？",
-                                           "command": "", "query": "location"})
+                                           "command": "", "query": "location", "reaction": "puzzled"})
             self.match.assert_called_once()
 
     def test_identity_query_is_separate_from_authorized_game_actions(self):
@@ -79,7 +79,7 @@ class StreamTests(unittest.TestCase):
             ws.send(PCM)
             finish(ws)
             self.assertEqual(receive(ws), {"type": "final", "transcript": "我是谁",
-                                           "command": "", "query": "identity"})
+                                           "command": "", "query": "identity", "reaction": "wave"})
 
     def ticket(self, mode="world", subject="a"):
         return self.grants.prepare({"subject": subject * 64, "mode": mode,
@@ -179,7 +179,7 @@ class StreamTests(unittest.TestCase):
 
     def test_narration_does_not_dispatch(self):
         line = "连海鸥都听愣了。"
-        self.match.return_value = "旁白：" + line
+        self.match.return_value = "旁白：" + line + "#laugh"
         token = self.grants.prepare({"subject": "a"*64, "mode": "world",
                                      "actions": ["爬树"], "dispatch": "b"*64})["token"]
         with patch("speech.dispatch.http.client.HTTPConnection") as http, self.connect() as ws:
@@ -187,7 +187,7 @@ class StreamTests(unittest.TestCase):
             ws.send(PCM)
             finish(ws)
             self.assertEqual(receive(ws), {"type": "final", "transcript": "我想爬上那棵老树",
-                                           "command": "", "narration": line})
+                                           "command": "", "narration": line, "reaction": "laugh"})
             http.assert_not_called()
 
     def test_no_client_selected_actions_or_other_start_fields(self):

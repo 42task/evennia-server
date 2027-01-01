@@ -110,6 +110,8 @@ class TestStoryProtocol(test_rooms.TestGlassesRooms):
         body, fields = self.line("掌柜指了指地图")
         story = fields["story"]
         self.assertEqual((story["kind"], story["speaker"]), ("dialogue", "innkeeper"))
+        self.assertEqual(story["reaction"], "puzzled")
+        self.assertNotIn("puzzled", body)
         self.assertEqual(body.count('id="mxplink"'), 2)
         self.assertEqual(story["commands"], ["看", "提示"])
         parts = story["segments"]
@@ -150,6 +152,7 @@ class TestStoryProtocol(test_rooms.TestGlassesRooms):
                 self.assertEqual(fields.get("type"), mode)
                 story = fields["story"]
                 self.assertEqual(story["role"], "player")
+                self.assertNotIn("reaction", story)
                 self.assertEqual(story["speaker"], friend.get_display_name(player))
                 self.assertEqual(story["audience"], audience)
                 self.assertIs(story["isNarration"], False)
@@ -196,6 +199,8 @@ class TestStoryProtocol(test_rooms.TestGlassesRooms):
                          ("dialogue", "npc", "innkeeper"))
         self.assertEqual((story["delivery"], story["audience"]), ("remote", "private"))
         self.assertEqual(story["speech"], answer)
+        self.assertEqual(story["reaction"], "nod")
+        self.assertNotIn("nod", html)
         self.assertIs(story["isNarration"], False)
         self.assertIs(story["actionable"], False)
         self.assertFalse(any(call.args[0] is peer and answer in str(call.kwargs)

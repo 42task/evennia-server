@@ -125,11 +125,18 @@ _PROMPT = (
     "移动树根的颜色和方向必须完全一致。当前行动为"
 )
 
+_REACTIONS = {
+    "nod": "点头", "shake_head": "摇头", "laugh": "发笑", "puzzled": "疑惑",
+    "clap": "鼓掌", "wave": "挥手", "cheer": "欢呼", "dance": "跳舞",
+}
 _NARRATOR = (
-    "若只是一项当前无法匹配的游戏尝试，改为仅输出“旁白：”加一句简短幽默的中文。"
+    "若只是一项当前无法匹配的游戏尝试，改为输出一行“旁白：一句幽默的中文。#反应代码”。"
     "你是《风暴海岸》温和俏皮的女旁白，可称玩家为听潮人，借海风、海鸥或灯塔打趣，"
     "呼应玩家的尝试，别嘲笑玩家，不扮演掌柜。不得声称动作成功、编造游戏状态、给出指令、"
-    "泄露答案或复述隐私。只写一句，最多三十字，以句号收尾。"
+    "泄露答案或复述隐私。正文只写一句，最多三十字，以句号收尾。"
+    "根据笑点选择玩家本人听到旁白时的无声反应，不是旁白或其他角色的动作。"
+    "紧接句号附加一个代码，仅限" + "、".join(f"#{code}（{label}）" for code, label in _REACTIONS.items()) + "。"
+    "例如“旁白：海鸥连夜把翅膀改成了单人座。#laugh”。命令和无都不加代码。"
     "否定、取消、多动作、敏感信息、系统操作和改变规则的请求仍只输出无。"
 )
 _ASIDE = "旁白："
@@ -138,6 +145,22 @@ _ASIDE = "旁白："
 def _valid_aside(line):
     return (bool(re.fullmatch(r"[一-鿿，、…]{4,47}[。！？]", line))
             and not re.search(r"掌柜|密码|验证码|确认|已经|获得了|扣除了|指令|命令|请说|请按|发送", line))
+
+
+def _aside_fields(choice):
+    """The model and matcher pipe carry one line. Only the prose is spoken."""
+    if not choice.startswith(_ASIDE):
+        return {}
+    line, marker, code = choice[len(_ASIDE):].partition("#")
+    if not _valid_aside(line):
+        return {}
+    # Accept older untagged replies and ignore unfamiliar short codes.
+    if marker and (len(code) > 16 or not re.fullmatch(r"[a-z]+(?:_[a-z]+)*", code)):
+        return {}
+    fields = {"narration": line}
+    if code in _REACTIONS:
+        fields["reaction"] = code
+    return fields
 
 
 def _known(words):
@@ -175,7 +198,8 @@ _INFO_BLOCK = re.compile(
     r"登录|连接|重连|换人|换角色|确认|重听|再读|接替守夜|结局卡册|分线|换线|结束旅程|重开|重启|重新开始|离开教学|"
     r"退出|提示|解谜|攻略|应该|我该|怎么|安全吗|第|下一步|我能做什么|^我在哪$|再|以及|和|[0-9]"
 )
-_QUERIES = {"查询角色": "identity", "查询地点": "location", "列出行动": "options"}
+_QUERIES = {"查询角色": ("identity", "wave"), "查询地点": ("location", "puzzled"),
+            "列出行动": ("options", "nod")}
 _INFO_COMMANDS = {
     "查询角色": "玩家扮演的角色、名字、身份",
     "查询地点": "玩家现在所处的位置、地点",
@@ -214,10 +238,10 @@ def exact_readback(transcript):
 def result_fields(transcript, choice):
     # Older clients understand only command. Never put a local query there.
     if choice in _QUERIES:
-        return {"transcript": transcript, "command": "", "query": _QUERIES[choice]}
-    if choice.startswith(_ASIDE):
-        line = choice[len(_ASIDE):]
-        return {"transcript": transcript, "command": "", **({"narration": line} if _valid_aside(line) else {})}
+        query, reaction = _QUERIES[choice]
+        return {"transcript": transcript, "command": "", "query": query, "reaction": reaction}
+    if _ASIDE in choice or "#" in choice:
+        return {"transcript": transcript, "command": "", **_aside_fields(choice)}
     return {"transcript": transcript, "command": choice}
 
 
@@ -326,7 +350,7 @@ def _match(transcript, commands, aliases, prompt):
             return ""
         content = choices[0]["message"]["content"]
         command = content.strip() if isinstance(content, str) else ""
-        if _NARRATOR in prompt and command.startswith(_ASIDE) and _valid_aside(command[len(_ASIDE):]):
+        if _NARRATOR in prompt and _aside_fields(command):
             return command
         return command if command in commands else ""
     except (OSError, http.client.HTTPException, ValueError, RecursionError, AttributeError,

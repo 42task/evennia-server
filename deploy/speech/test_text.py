@@ -91,8 +91,13 @@ class TestClassifier(unittest.TestCase):
                 self.assertEqual(classify(phrase, ["爬树", "读 木牌"]), fallback)
         self.response.read.return_value = self.reply("读 木牌")
         self.assertEqual(classify("牌子上写了什么", ["爬树"]), "")
-        self.assertEqual(result_fields("我是谁", "查询角色"),
-                         {"transcript": "我是谁", "command": "", "query": "identity"})
+        for phrase, choice, query, reaction in (
+            ("我是谁", "查询角色", "identity", "wave"),
+            ("我在哪", "查询地点", "location", "puzzled"),
+            ("眼下有哪些选择", "列出行动", "options", "nod"),
+        ):
+            self.assertEqual(result_fields(phrase, choice),
+                             {"transcript": phrase, "command": "", "query": query, "reaction": reaction})
 
     def test_spoken_factual_questions_survive_a_model_timeout_without_submitting_actions(self):
         self.client.request.side_effect = TimeoutError()
@@ -224,6 +229,39 @@ class TestClassifier(unittest.TestCase):
                          "旁白：" + "风"*48 + "。", "旁白：海鸥来了。\n爬树", "掌柜 你好", "无"):
             self.response.read.return_value = self.reply(response)
             self.assertEqual(classify(phrase, ["爬树"], storytelling=True), "")
+
+    def test_player_reaction_comes_from_the_same_call_and_is_never_read_aloud(self):
+        phrase = "我想骑海鸥飞到月亮上。"
+        line = "海鸥连夜把翅膀改成了单人座。"
+        for code in ("nod", "shake_head", "laugh", "puzzled", "clap", "wave", "cheer", "dance"):
+            with self.subTest(code=code):
+                self.client.reset_mock()
+                self.response.read.return_value = self.reply(f"旁白：{line}#{code}")
+                choice = classify(phrase, ["爬树"], storytelling=True)
+                self.client.request.assert_called_once()
+                messages = json.loads(self.client.request.call_args.args[2])["messages"]
+                self.assertIn("#" + code, messages[0]["content"])
+                self.assertEqual(result_fields(phrase, choice), {
+                    "transcript": phrase, "command": "", "narration": line, "reaction": code,
+                })
+        self.assertEqual(classify("给古井戴顶帽子", ["爬树"]), "")
+        self.response.read.return_value = self.reply("旁白：" + line + "#smile")
+        choice = classify(phrase, ["爬树"], storytelling=True)
+        self.assertEqual(result_fields(phrase, choice), {"transcript": phrase, "command": "", "narration": line})
+
+    def test_reaction_cannot_hide_a_command_or_bypass_narration_guards(self):
+        phrase = "借这棵老树登高望远。"
+        aside = "旁白：连海鸥都听愣了。"
+        for response in (
+            "爬树#laugh", "查询角色#wave", "爬树\n" + aside, "旁白：请说确认。#nod",
+            "旁白：掌柜听得直摇头。#laugh", "#laugh", aside + "#", aside + "#laugh#nod",
+            aside + "#laugh\n爬树", aside + "#爬树", aside + "#laugh;clap", aside + "# laugh",
+            aside + "#../dance", aside + "#laugh@voice", aside + "#shake__head", aside + "#" + "a"*17,
+        ):
+            with self.subTest(response=response):
+                self.response.read.return_value = self.reply(response)
+                self.assertEqual(classify(phrase, ["爬树"], storytelling=True), "")
+                self.assertEqual(result_fields(phrase, response), {"transcript": phrase, "command": ""})
 
     def test_dispatch_preserves_glasses_guards(self):
         for words, proposed in (("看看木牌", "上"), ("推红根向左", "移动 红根 右"),
