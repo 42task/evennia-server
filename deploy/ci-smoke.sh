@@ -8,6 +8,9 @@ python=${PYTHON:-python3}
 capacity=${STORM_TEST_LINE_CAPACITY:-30}
 node --test deploy/webproxy/connection.test.mjs
 docker run --rm -i --network none --platform linux/amd64 --entrypoint python \
+  -e WORLD_NODE=g0 -e PYTHONPATH=/opt/evennia/deploy \
+  "$image" -B - < deploy/test_ha.py
+docker run --rm -i --network none --platform linux/amd64 --entrypoint python \
   --read-only --tmpfs /tmp:rw,noexec,nosuid,size=8m --cap-drop ALL \
   "$image" -B - < deploy/test_public.py
 PYTHONPATH=deploy "$python" -B -m unittest discover -s deploy/speech -p 'test_*.py'

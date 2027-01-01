@@ -173,10 +173,12 @@ def lead(cur, epoch, term):
                     if not ready:
                         print(f"{NODE} active epoch={epoch}, game heartbeat OK", flush=True)
                         ready = True
-                else:
+                elif ready:
                     failures += 1
-                    if (ready and failures >= 3) or time.monotonic() - started > 120:
+                    if failures >= 3:
                         raise RuntimeError("Game heartbeat failed")
+                elif time.monotonic() - started > 120:
+                    raise RuntimeError("Game startup timed out")
                 next_probe = time.monotonic() + (12 if ready else 4)
             status("active" if ready else "starting")
             pause(3)
