@@ -174,6 +174,19 @@ class RolloutTests(unittest.TestCase):
         self.check(PLAN, timeout=16)
         self.assertEqual(self.now, 16)
 
+    def test_slow_two_round_confirmation_keeps_freshness_and_resets_on_error(self):
+        first = evidence("g1", NEW, NEW)
+        last = dict(first, updated=1016)
+        self.https.side_effect = [
+            reply(first), reply(first), TimeoutError(),
+            reply(last), reply(last),
+            reply(dict(first, updated=1028)), reply(dict(first, updated=1028)),
+        ]
+        self.connect.side_effect = lambda *a, **kw: (self.advance(4), socket())[1]
+        self.check(COMPLETE, "g1", timeout=90)
+        self.assertEqual(self.now, 36)
+        self.assertEqual(self.connect.call_count, 6)
+
     def test_timer_limits_dns_and_reads_to_round_and_remaining_budget(self):
         def stall(*args, **kwargs):
             self.advance(kwargs["timeout"])

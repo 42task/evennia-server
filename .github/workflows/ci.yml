@@ -10,10 +10,14 @@ on:
         type: choice
         options: [none, g1, g0]
         default: none
+      finish_publish:
+        description: "Optional full SHA already on both live nodes and publish. Recheck and finish aliases only."
+        required: false
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: evennia-${{ github.ref }}
+  group: evennia-${{ inputs.finish_publish && 'refs/heads/publish' || github.ref }}
   cancel-in-progress: false
 env:
   IMAGE: hkccr.ccs.tencentyun.com/gdgeek/evennia-server
@@ -26,6 +30,24 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+      - name: Resolve the image revision
+        env:
+          FINISH: ${{ inputs.finish_publish }}
+          SEED: ${{ inputs.seed }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "$FINISH" ]]; then
+            test "$GITHUB_EVENT_NAME" = workflow_dispatch
+            test "$GITHUB_REF_NAME" = develop
+            test "$SEED" = none
+            [[ "$FINISH" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            test "$FINISH" = "$(git rev-parse origin/publish)"
+            test "$FINISH" = "$(git rev-parse origin/main)"
+            git merge-base --is-ancestor "$FINISH" HEAD
+            git diff --quiet "$FINISH" HEAD -- . ':(exclude).github/workflows/ci.yml' ':(exclude)deploy/cluster/promote.sh' ':(exclude)deploy/cluster/test_verify_rollout.py'
+          fi
+          echo "REVISION=${FINISH:-$GITHUB_SHA}" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
@@ -51,24 +73,27 @@ jobs:
           username: ${{ secrets.TENCENT_DOCKER_USERNAME }}
           password: ${{ secrets.TENCENT_DOCKER_PASSWORD }}
       - name: Build development image or fetch exact tested revision
+        env:
+          FINISH: ${{ inputs.finish_publish }}
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF_NAME" =~ ^(main|publish)$ ]]; then
-            docker pull "$IMAGE:sha-$GITHUB_SHA"
+          if [[ -n "$FINISH" || ( "$GITHUB_EVENT_NAME" != pull_request && "$GITHUB_REF_NAME" =~ ^(main|publish)$ ) ]]; then
+            docker pull "$IMAGE:sha-$REVISION"
           else
-            docker build --platform linux/amd64 --provenance=false --build-arg GIT_COMMIT="$GITHUB_SHA" --build-arg ROLLOUT_BASE="$(git rev-parse origin/publish)" -t "$IMAGE:sha-$GITHUB_SHA" .
+            docker build --platform linux/amd64 --provenance=false --build-arg GIT_COMMIT="$REVISION" --build-arg ROLLOUT_BASE="$(git rev-parse origin/publish)" -t "$IMAGE:sha-$REVISION" .
           fi
-          test "$(docker image inspect "$IMAGE:sha-$GITHUB_SHA" -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$GITHUB_SHA"
+          test "$(docker image inspect "$IMAGE:sha-$REVISION" -f '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$REVISION"
       - name: Deploy isolated MySQL 8 environment, test gameplay, restart and resume
-        run: bash deploy/ci-smoke.sh "$IMAGE:sha-$GITHUB_SHA" "$GITHUB_SHA"
+        run: bash deploy/ci-smoke.sh "$IMAGE:sha-$REVISION" "$REVISION"
       - name: Promote only the tested image to the requested branch
         if: github.event_name != 'pull_request' && github.repository == '42task/evennia-server'
         env:
           GH_TOKEN: ${{ github.token }}
           SEED: ${{ inputs.seed }}
+          FINISH: ${{ inputs.finish_publish }}
         run: |
           set -euo pipefail
           test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$GITHUB_REF_NAME" --jq .object.sha)" = "$GITHUB_SHA"
-          source="$IMAGE:sha-$GITHUB_SHA"
+          source="$IMAGE:sha-$REVISION"
           tags=("$GITHUB_REF_NAME")
           if [[ -n "$SEED" && "$SEED" != none ]]; then
             test "$GITHUB_REF_NAME" = main
@@ -77,37 +102,69 @@ jobs:
             base=$(docker image inspect "$source" -f '{{index .Config.Labels "net.4mr.rollout-base"}}')
             case "$SEED" in
               g1) live=g0; wanted=$base ;;
-              g0) live=g1; wanted=$GITHUB_SHA ;;
+              g0) live=g1; wanted=$REVISION ;;
               *) exit 1 ;;
             esac
             test "$base" = "$(git rev-parse origin/publish)"
-            test "$base" != "$GITHUB_SHA"
+            test "$base" != "$REVISION"
             python deploy/verify.py "https://g.4mr.cn/mud/" --commit "$wanted"
             python deploy/cluster/bootstrap.py "$live" "$wanted"
             tags=("world-$SEED")
           fi
-          case "$GITHUB_REF_NAME" in
-            develop) docker push "$source" ;;
-            main) ;;
-            publish)
-              bash deploy/cluster/promote.sh
-              tags+=(latest)
-              ;;
-            *) exit 1 ;;
-          esac
+          if [[ -n "$FINISH" ]]; then
+            # A repair may only finish the two aliases of an already healthy pair.
+            test "$FINISH" = "$REVISION"
+            test "$GITHUB_REF_NAME" = develop
+            test "$SEED" = none
+            expected=$(docker image inspect --format '{{.Id}}' "$source")
+            for peer in g0 g1; do
+              docker pull "$IMAGE:world-$peer"
+              test "$(docker image inspect --format '{{.Id}}' "$IMAGE:world-$peer")" = "$expected"
+            done
+            active=
+            for peer in g1 g0; do
+              if result=$(python deploy/cluster/verify_rollout.py complete --commit "$REVISION" --node "$peer" --timeout 120) && test "$result" = "$peer"; then
+                active=$peer
+                break
+              fi
+            done
+            [[ "$active" == g0 || "$active" == g1 ]] || exit 1
+            for attempt in 1 2 3; do
+              if python deploy/verify.py https://g.4mr.cn/mud/ --commit "$REVISION"; then break; fi
+              if [[ "$attempt" == 3 ]]; then exit 1; fi
+              sleep 5
+            done
+            confirmed=$(python deploy/cluster/verify_rollout.py complete --commit "$REVISION" --node "$active" --timeout 120)
+            test "$confirmed" = "$active"
+            tags=(publish latest)
+          else
+            case "$GITHUB_REF_NAME" in
+              develop) docker push "$source" ;;
+              main) ;;
+              publish)
+                bash deploy/cluster/promote.sh
+                tags+=(latest)
+                ;;
+              *) exit 1 ;;
+            esac
+          fi
           expected=$(docker image inspect --format '{{.Id}}' "$source")
           for tag in "${tags[@]}"; do
+            if [[ -n "$FINISH" ]]; then
+              test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/publish" --jq .object.sha)" = "$REVISION"
+              test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$REVISION"
+            fi
             docker tag "$source" "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
             docker pull "$IMAGE:$tag"
             test "$(docker image inspect --format '{{.Id}}' "$IMAGE:$tag")" = "$expected"
           done
       - name: Verify Watchtower rollout, shared games and retired bookmarks
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/publish' && github.repository == '42task/evennia-server'
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/publish' || inputs.finish_publish) && github.repository == '42task/evennia-server'
         run: |
           for attempt in {1..60}; do
-            if curl -fsS --max-time 8 https://g.4mr.cn/mud/version.json | jq -e --arg sha "$GITHUB_SHA" '.gitCommit == $sha' >/dev/null; then
-              if python deploy/verify.py https://g.4mr.cn/mud/ --commit "$GITHUB_SHA"; then
+            if curl -fsS --max-time 8 https://g.4mr.cn/mud/version.json | jq -e --arg sha "$REVISION" '.gitCommit == $sha' >/dev/null; then
+              if python deploy/verify.py https://g.4mr.cn/mud/ --commit "$REVISION"; then
                 curl -fsS --max-time 10 https://g.4mr.cn/health | jq -e '.ok'
                 for route in / /gb; do
                   test "$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "https://g.4mr.cn$route")" = 200

@@ -23,8 +23,10 @@ git diff --quiet "$base" "$sha" -- 'mygame/**/migrations/*.py' || {
   echo "Use a maintenance window for schema changes" >&2; exit 1;
 }
 # A supervised first installation or a retry can already have both images.
+# Keep the same two consecutive independent observations and 15s freshness.
+# An already-complete rollout must tolerate slow CI-to-production round trips.
 for n in g1 g0; do
-  if "${verify[@]}" complete --commit "$sha" --node "$n" --timeout 16 >/dev/null 2>&1; then
+  if "${verify[@]}" complete --commit "$sha" --node "$n" --timeout 90 >/dev/null; then
     guard
     exit 0
   fi
