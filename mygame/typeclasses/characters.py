@@ -105,11 +105,23 @@ class Character(ObjectParent, DefaultCharacter):
                 self.db.prelogout_location = room
         super().at_pre_puppet(account, session=session, **kwargs)
 
+    def at_post_move(self, source_location, move_type="move", **kwargs):
+        from world.tide_service import leave
+
+        if source_location != self.location:
+            leave(self)
+        super().at_post_move(source_location, move_type=move_type, **kwargs)
+
     def at_post_unpuppet(self, account=None, session=None, **kwargs):
         from world import lines, parties
 
         source = lines.place(self.location)
         super().at_post_unpuppet(account, session=session, **kwargs)
+        if not self.sessions.count():
+            from world.tide_service import leave
+
+            leave(self)
+            self.ndb.tide_last_line = None
         if source and source.region == "party" and not self.location:
             lines.return_drops(source.key, self)
             lines.release_party(parties.party_id(self))

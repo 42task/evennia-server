@@ -62,6 +62,19 @@ def coast_lobby(session, *args, **kwargs):
     session.lobby_profile = lobby_profile(args[0])
 
 
+def coast_outfit(session, *args, **kwargs):
+    """Only the active character can change clothes. The next room poll confirms the result."""
+    if (session.protocol_key != "websocket" or not session.logged_in or not session.account
+            or len(args) != 1 or kwargs):
+        return
+    viewer = session.get_puppet()
+    if viewer is None or viewer.account != session.account:
+        return
+    from mini.accounts import change_outfit
+
+    change_outfit(session.account, viewer, args[0])
+
+
 def coast_room(session, *args, **kwargs):
     """Optional read-only snapshot for a logged-in WebSocket player."""
     if session.protocol_key != "websocket" or not session.logged_in:
@@ -83,13 +96,18 @@ def coast_room(session, *args, **kwargs):
         snapshot.pop("voiceRoom", None)
     snapshot["board"] = coast_board(viewer, snapshot)
     if session.account and session.account == viewer.account:
+        if viewer.db.creator_id == session.account.pk:
+            snapshot["canChangeOutfit"] = True
         # A capability of this authenticated connection, never a player setting.
         session.coast_links = kwargs.get("links") is True
         version = kwargs.get("story_v")
         if type(version) is int and version == 1:
             session.coast_story_v = 1
         add_to_snapshot(viewer, snapshot)
+        from world.tide_service import active, read_marks
+
         snapshot["exploredRooms"] = explored_rooms(viewer)
+        snapshot["tideChart"] = {"v": 1, "marks": read_marks(viewer), "active": active(viewer)}
     session.data_out(coast_room=json.dumps(snapshot, ensure_ascii=False, allow_nan=False))
 
 

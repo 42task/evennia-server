@@ -2,10 +2,17 @@
 
 import json
 import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from speech import dispatch
 from speech.text import classify, result_fields
+
+
+CHART = ["听海图", "放下海图", "拓印井沿", "辨认刻痕", "问掌柜海图", "拼合海图", "问侍者",
+         "照描井纹", "记下口诀", "铁链朝上", "铁链朝右", "铁链朝下", "铁链朝左"]
+CONFIRM = ["替她保密", "记下绘图人", "展示拓印", "展示口诀"]
 
 
 class TestClassifier(unittest.TestCase):
@@ -215,6 +222,93 @@ class TestClassifier(unittest.TestCase):
         for spoken in ("不要爬到大树上去", "爬到大树上去？", "爬到大树上去读木牌", "爬到大树上去，算了",
                        "问掌柜怎么爬到大树上去", "对大家说爬到大树上去", "走进客栈，爬到大树上去"):
             self.assertEqual(classify(spoken, ["读 木牌", "爬树", "进店"]), "")
+        self.https.assert_not_called()
+
+    def test_chart_voice_is_exact_and_requires_current_ticket(self):
+        samples = [(cmd, cmd) for cmd in CHART] + [
+            ("再听海图", "听海图"), ("请帮我再听海图。", "听海图"),
+            ("拓印井沿的纹路", "拓印井沿"), ("辨认木牌上的刻痕", "辨认刻痕"),
+            ("读刻痕", "辨认刻痕"), ("问 掌柜 海图", "问掌柜海图"),
+            ("向掌柜打听海图", "问掌柜海图"), ("把海图拼起来", "拼合海图"),
+            ("我想问问侍者。", "问侍者"), ("照描井沿拓印", "照描井纹"), ("记住口诀", "记下口诀"),
+            ("把铁链朝下", "铁链朝下"), ("请把铁链转向左边吧！", "铁链朝左"),
+            ("让铁链向上方", "铁链朝上"), ("将铁链往右面", "铁链朝右"),
+            ("拼合海图 上", "铁链朝上"), ("拼图", "拼合海图"), ("问小二", "问侍者"),
+        ]
+        for phrase, expected in samples:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(classify(phrase, CHART), expected)
+                self.assertEqual(classify(phrase, [expected], allow_model=False, storytelling=True), expected)
+                other = [c for c in CHART + ["上", "下", "爬树", "读 木牌"] if c != expected]
+                self.assertEqual(classify(phrase, other, storytelling=True), "")
+        self.https.assert_not_called()
+
+    def test_chart_is_opt_in_and_pause_does_not_drop_items(self):
+        inactive = ["听海图", "读 木牌", "看 古井", "爬树"]
+        active = inactive + ["放下海图", "拓印井沿"]
+        for phrase in ("听海图", "再听海图"):
+            self.assertEqual(classify(phrase, inactive), "听海图")
+        for phrase in ("放下海图", "先放下海图", "不玩海图", "暂停海图", "暂时不玩海图"):
+            self.assertEqual(classify(phrase, active, storytelling=True), "放下海图")
+            self.assertEqual(classify(phrase, inactive), "")
+        for phrase in ("海图", "半张海图", "看海图", "查看海图", "重听海图", "重听海图线索",
+                       "不听海图", "不玩海图吗", "暂停海图？", "先别放下海图", "不要暂停海图",
+                       "暂时不玩海图，去爬树", "放下海图再爬树", "把背包里的海图放下"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(classify(phrase, active), "")
+                self.assertEqual(classify(phrase, inactive, storytelling=True), "")
+        self.assertEqual(classify("拓印井沿", inactive), "")
+        self.assertEqual(classify("读 木牌", inactive, storytelling=True), "读 木牌")
+        self.https.assert_not_called()
+        self.response.read.return_value = self.reply("放下海图")
+        self.assertEqual(classify("放下木片", active, storytelling=True), "")
+
+    def test_chart_never_strips_a_question_veto_or_second_request(self):
+        menu = CHART + CONFIRM + ["读 木牌", "上", "下", "爬树", "看 古井"]
+        for phrase in CONFIRM + [
+            "重听海图线索", "先替她保密吧", "确认展示口诀", "记下绘图人然后爬树",
+            "不要把铁链朝下", "铁链朝下？", "铁链要朝下吗", "可不可以把铁链朝下",
+            "铁链要朝下？", "把铁链摆到下面吗？", "把铁链摆到下面，爬树", "铁链该怎么摆",
+            "铁链朝左还是朝右", "铁链朝上，算了", "铁链朝下和铁链朝右", "铁链朝下爬树",
+            "把铁链朝下，再看状态", "照描井纹然后记下口诀", "读木牌辨认刻痕",
+            "请问掌柜海图在哪", "对大家说，问掌柜海图", "问侍者今晚有房吗", "听海图？",
+            "先拼合海图再告诉我往哪走", "“拓印井沿”", "拓印井沿。爬树", "记下口诀\n", "井水在下，铁链向水",
+        ]:
+            with self.subTest(phrase=phrase):
+                self.assertEqual(classify(phrase, menu), "")
+                self.assertEqual(classify(phrase, menu, storytelling=True), "")
+        self.https.assert_not_called()
+
+    def test_chart_turns_do_not_change_existing_movement_or_allow_model_answers(self):
+        menu = CHART + CONFIRM + ["爬树", "攀链", "上", "下"]
+        for direction in "上下左右":
+            self.assertEqual(classify(direction, menu, storytelling=True), direction if direction in "上下" else "")
+        self.response.read.return_value = self.reply("攀链")
+        self.assertEqual(classify("顺着铁链爬上去", menu), "攀链")
+        for proposed in CHART + CONFIRM + ["旁白：海鸥让铁链朝下。"]:
+            self.response.read.return_value = self.reply(proposed)
+            self.assertEqual(classify("借这棵老树登高望远。", menu, storytelling=True), "")
+            prompt = json.loads(self.client.request.call_args.args[2])["messages"][0]["content"]
+            offered = json.loads(prompt.split("当前行动为")[-1])
+            self.assertFalse({item["command"] for item in offered}.intersection(CHART + CONFIRM))
+
+    @patch("speech.dispatch.http.client.HTTPConnection")
+    def test_chart_dispatch_does_not_bypass_app_confirmation(self, http):
+        ticket = SimpleNamespace(dispatch="local-test", mode="world", actions=CHART + CONFIRM)
+        response = http.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"ok":true}'
+        for command in CHART:
+            result = result_fields(command, classify(command, ticket.actions, storytelling=True))
+            self.assertTrue(dispatch.submit(ticket, result, lambda: False))
+            self.assertEqual(result["submitted"], command)
+        self.assertEqual(http.call_count, len(CHART))
+        http.reset_mock()
+        for command in CONFIRM:
+            self.assertFalse(dispatch.submit(ticket, {"command": command}, lambda: False))
+        ticket.actions = ["下"]
+        self.assertFalse(dispatch.submit(ticket, {"command": "铁链朝下"}, lambda: False))
+        http.assert_not_called()
         self.https.assert_not_called()
 
     def test_narration_is_private_and_exclusive_to_supported_clients(self):

@@ -10,10 +10,10 @@ from evennia import (
     default_cmds, search_object, syscmdkeys, utils,
 )
 from commands.innkeeper import CmdInnkeeper
-from typeclasses.objects import ChineseAppearance
+from typeclasses.objects import ChineseAppearance, Object
 from world import endings
 from world.story_links import send_hint
-from .objects import LightSource
+from .objects import LightSource, _visible_coast_room
 
 _SEARCH_AT_RESULT = utils.object_from_module(settings.SEARCH_AT_RESULT)
 
@@ -86,6 +86,12 @@ class CmdTutorialLook(default_cmds.CmdLook):
                 detail = self.obj.return_detail(args)
                 if detail:
                     caller.msg(detail, coast_story=dict(kind="narration", event="look"))
+                    # 店主 is a room detail. Never credit ambiguous search
+                    # matches or a player or item with the same name.
+                    if not matches and args == "店主" and _visible_coast_room(caller, self.obj, 17):
+                        from world.tide_service import observed
+
+                        observed(caller, "看 店主")
                 else:
                     _SEARCH_AT_RESULT(matches, caller, args)
                 return
@@ -94,6 +100,15 @@ class CmdTutorialLook(default_cmds.CmdLook):
             caller.msg(f"你没有看到「{args}」。", coast_story=dict(kind="result", event="look", outcome="failure"))
             return
         caller.msg(caller.at_look(target), coast_story=dict(kind="narration", event="look"))
+        if args not in ("古井", "掌柜") or target.key != args or target.location != location:
+            return
+        from typeclasses.ai_npc import Innkeeper
+        from world.tide_service import observed
+
+        if args == "古井" and isinstance(target, Object) and _visible_coast_room(caller, location, 9):
+            observed(caller, "看 古井")
+        elif args == "掌柜" and isinstance(target, Innkeeper) and _visible_coast_room(caller, location, 17):
+            observed(caller, "看 掌柜")
 
 
 class CmdTutorialGiveUp(default_cmds.MuxCommand):

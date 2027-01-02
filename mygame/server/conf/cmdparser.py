@@ -3,6 +3,8 @@
 import re
 from evennia.commands.cmdparser import cmdparser as evennia_parser
 
+from world.tide_words import normalize_chart
+
 # Keep command keys stable for scripts, room overrides, locks and English clients.
 WORDS = {
     "看": "look", "观察": "look", "查看": "look", "看看": "look", "环顾": "look",
@@ -35,6 +37,8 @@ def normalize(raw):
     raw = raw.strip()
     if not raw:
         return raw
+    if chart := normalize_chart(raw):
+        return chart
     if match := DIRECTION.fullmatch(raw):
         return match[1]
     if raw in ("看四周", "看周围", "环顾四周", "看这里", "看房间", "看看四周", "看看周围", "看一下"):

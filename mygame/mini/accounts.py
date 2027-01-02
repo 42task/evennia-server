@@ -49,6 +49,27 @@ def _owns_player(account, character):
 
 
 @transaction.atomic
+def change_outfit(account, character, raw):
+    """Keep all progression and the original distinctive detail of a generated portrait."""
+    from mini.travelers import display_outfit, outfit_choice
+
+    outfit = outfit_choice(raw)
+    if not outfit or character.account != account or not _owns_player(account, character):
+        return
+    db = character.db
+    avatar, color = outfit["avatar"], outfit["color"]
+    if (db.storm_avatar, db.storm_color) == (avatar, color):
+        return
+    field = "storm_appearance" if db.storm_appearance else "desc"
+    before = getattr(db, field)
+    after = display_outfit(before, db.storm_avatar, color, new_avatar=avatar)
+    if after != before:
+        setattr(db, field, after)
+    db.storm_avatar = avatar
+    db.storm_color = color
+
+
+@transaction.atomic
 def apply_lobby_profile(account, character, profile):
     """Only claim the untouched default character, before its first arrival."""
     if (not valid_traveler(profile) or not account.db.FIRST_LOGIN or not account.has_usable_password()

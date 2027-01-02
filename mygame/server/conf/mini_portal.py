@@ -22,6 +22,7 @@ from twisted.web.resource import Resource
 from twisted.web.server import NOT_DONE_YET
 
 from mini.rooms import ROOM_LIMIT, allowed_glasses_command
+from world.tide_words import CONFIRM as TIDE_CONFIRM
 from mini.travelers import TRAVELER_FIELDS, unique_fields, valid_traveler
 from server.conf.mini_identity import (
     LoginError, device_digest, guest_identity, verify_glasses, verify_mini,
@@ -36,7 +37,7 @@ SPEECH_DEADLINE = 2
 # One ticket can wait 60s, record 95s, then wait up to 25s for a final.
 SPEECH_DISPATCH_TTL = 60 + 95 + 25
 SPEECH_COMMON = ("看", "背包", "状态", "在线")
-SPEECH_MANUAL = ("离开教学", "重新开始", "返回大厅", "结束旅程", "接替守夜", "放弃", "分线", "帮助", "提示")
+SPEECH_MANUAL = TIDE_CONFIRM + ("离开教学", "重新开始", "返回大厅", "结束旅程", "接替守夜", "放弃", "分线", "帮助", "提示")
 
 
 class GuestLimit:
@@ -264,6 +265,11 @@ class MiniSession(Session):
                         # spoken line fits the two-row glasses display.
                         answer = re.split(r"(?<=[。！？!?])", dialogue[1], maxsplit=1)[0].strip()
                         item.update(text=answer if len(answer) <= 38 else answer[:37] + "…", speaker="keeper")
+                if self.protocol_key == "rokid-glasses" and isinstance(options, dict):
+                    if options.get("tide_voice") is True:
+                        item["speaker"] = "tide"
+                    elif options.get("tide_voice") == "share":
+                        item["speaker"] = "tide-share"
                 self.messages.append(item)
                 self.flush()
 

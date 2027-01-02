@@ -14,6 +14,17 @@ from world.dialogue import item_refusal
 from world.story_links import send_hint
 
 
+def _visible_coast_room(caller, room, number):
+    """Check the map entry, including public copies, not a room's display name."""
+    from world.lines import place
+    from world.localize import LABELS
+
+    if not room or caller.location != room or room.key != LABELS[number][1]:
+        return False
+    where = place(room)
+    return bool(where and where.region == "coast" and where.number == number and room.access(caller, "view"))
+
+
 class TutorialObject(ObjectParent, DefaultObject):
     __applabel__ = "tutorial_zh"
 
@@ -49,6 +60,12 @@ class CmdRead(_ItemCommand):
         if obj.db.readable_text:
             self.caller.msg(f"你凑近|C{obj.key}|n，读到上面的字迹。\n\n{obj.db.readable_text}",
                             coast_story=dict(kind="result", event="read", outcome="success"))
+            if (name == "木牌" and obj == self.obj and obj.key == name
+                    and isinstance(obj, TutorialReadable) and obj.access(self.caller, "view")
+                    and _visible_coast_room(self.caller, obj.location, 9)):
+                from world.tide_service import observed
+
+                observed(self.caller, "读 木牌")
         else:
             self.caller.msg(f"{obj.key}上没有可读的文字。", coast_story=dict(kind="result", event="read", outcome="failure"))
 

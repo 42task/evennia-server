@@ -107,6 +107,48 @@ class TestMiniAccounts(TransactionTestCase):
         self.assertEqual({k: state[k] for k in self.lobby}, dict(self.lobby, color="藤紫"))
         self.assertEqual((again.puppet.pk, state["place"], state["hp"]), (player.pk, "临河客栈外", 12))
 
+    def test_unity_outfit(self):
+        from server.conf.inputfuncs import coast_outfit
+
+        session = self.session("websocket")
+        self.handler.data_in(session, coast_lobby=[[json.dumps(self.lobby)], {}])
+        account = self.web_account()
+        self.handler.login(session, account)
+        player = session.puppet
+        original = player.db.desc
+        player.db.health = 12
+        location = player.location
+        self.assertIs(self.web_snapshot(session)["canChangeOutfit"], True)
+        self.assertNotIn("canChangeOutfit", glasses_room(player))
+        outfit = {"avatar": "hat", "color": "海蓝"}
+        change = json.dumps(outfit, ensure_ascii=False)
+        for value in ("{}", "bad", '{"avatar":"hood","avatar":"hat","color":"海蓝"}',
+                      json.dumps(dict(outfit, identity="信使")), json.dumps(dict(outfit, name="林望舒")),
+                      json.dumps(dict(outfit, avatar="Hero")), json.dumps(dict(outfit, color=[]))):
+            coast_outfit(session, value)
+        coast_outfit(session, change, extra=True)
+        coast_outfit(session, change, change)
+        with patch.object(session, "logged_in", False):
+            coast_outfit(session, change)
+        with patch.object(session, "protocol_key", "wechat-mini"):
+            coast_outfit(session, change)
+        self.assertEqual((player.db.storm_avatar, player.db.storm_color), ("hood", "朱红"))
+        self.handler.data_in(session, coast_outfit=[[change], {}])
+        self.assertEqual(player.db.desc, original.replace("戴着深灰兜帽", "戴着宽檐竹斗笠").replace("朱红", "海蓝"))
+        self.handler.disconnect(session)
+        flush_cache()
+        again = self.session("websocket")
+        self.handler.login(again, account)
+        state = self.web_snapshot(again)
+        self.assertEqual({k: state[k] for k in self.lobby}, dict(self.lobby, **outfit))
+        self.assertEqual((again.puppet.pk, again.puppet.location, state["hp"]), (player.pk, location, 12))
+        again.puppet.db.desc = "自己的介绍"
+        with patch("world.parties.party_id", return_value="1"):
+            coast_outfit(again, '{"avatar":"braids","color":"朱红"}')
+            state = self.web_snapshot(again)
+            self.assertEqual((state["avatar"], state["color"], state["partyColor"]), ("braids", "朱红", "橙金"))
+        self.assertEqual(again.puppet.db.desc, "自己的介绍")
+
     def test_lobby_collision_replaces_only_name(self):
         first = self.session("rokid-glasses")
         login_mini(first, self.subject, traveler=self.lobby)

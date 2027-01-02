@@ -27,7 +27,7 @@ def _valid_text(value, limit=160):
 # Keep aligned with ShengLinQiJing/app/world-intent.js. A snapshot can also
 # contain other valid labels (restart, finish, etc.) that require a gesture.
 _COMMON = ("看", "背包", "状态", "在线")
-_WORLD = {
+_MODEL_WORLD = {
     "教学之旅", "开始冒险", "北边小路", "返回海崖", "进店", "出店", "踏上吊桥", "钻洞", "攀链",
     "深渊吊桥", "穿过拱门", "残破门楼", "城堡一角", "荒芜庭院", "内城墙下", "神殿遗迹",
     "走下石阶", "走上石阶", "蓝鸟墓", "女骑手墓", "戴冠王后墓", "盾牌墓", "英雄墓", "返回前厅",
@@ -36,6 +36,33 @@ _WORLD = {
     "格挡", "劈砍 幽灵", "刺击 幽灵",
 } | {f"移动 {color}根 {direction}" for color in "红蓝黄绿"
      for direction in ("左右" if color in "红蓝" else "上下")}
+
+# The chart is spoken literally, including the player's choice of direction.
+# Keep these commands out of both model menus. dispatch imports _WORLD, so
+# only the commands below can be submitted from a matching room ticket.
+_CHART_ALIASES = {
+    # Bare mentions are not consent. 重听海图 replays audio on the device.
+    "听海图": "再听海图",
+    "放下海图": "先放下海图 不玩海图 暂停海图 暂时不玩海图",
+    "拓印井沿": "拓井 拓井沿 拓印古井 拓印井边 拓印井口 拓印井沿的花纹 拓印井沿的纹路",
+    "辨认刻痕": "读刻痕 看刻痕 辨认木牌刻痕 辨认木牌上的刻痕",
+    "问掌柜海图": "追问海图 问问掌柜海图 问掌柜关于海图的事 向掌柜打听海图",
+    "拼合海图": "拼图 拼海图 拼好海图 拼接海图 把海图拼起来",
+    "问侍者": "问问侍者 询问侍者 问侍者海图 见侍者 问小二",
+    "照描井纹": "照描井沿拓印",
+    "记下口诀": "记住口诀",
+}
+_CHART_REQUESTS = {word: cmd for cmd, words in _CHART_ALIASES.items() for word in (cmd, *words.split())}
+_TURN_CHAIN = re.compile(
+    r"(?:(?:把|让|将)?铁链(?:转到|转向|转朝|朝|向|往)|拼合海图|拼海图|拼图)([上下左右])(?:边|面|方)?"
+)
+_WORLD = _MODEL_WORLD.union(_CHART_ALIASES, ("铁链朝" + d for d in "上下左右"))
+# Block incomplete and compound chart requests, including the four choices
+# requiring app confirmation. Leave climbing the chain and ordinary moves alone.
+_CHART_TOPIC = re.compile(
+    r"海图|拼图|拓印|拓井|照描|刻痕|口诀|侍者|问小二|绘图人|保密|"
+    r"铁链[^爬攀]*[转朝向往摆上下左右]|[转摆].{0,3}铁链"
+)
 
 _ALIASES = {
     "爬树": "上树 老树 大树 树顶 爬上树 爬上老树 爬上大树",
@@ -183,6 +210,7 @@ _ASIDE = "旁白："
 
 def _valid_aside(line):
     return (bool(re.fullmatch(r"[一-鿿，、…]{4,47}[。！？]", line))
+            and not _CHART_TOPIC.search(line)
             and not re.search(r"掌柜|密码|验证码|确认|已经|获得了|扣除了|指令|命令|请说|请按|发送", line))
 
 
@@ -290,6 +318,13 @@ def classify(transcript: str, actions: list[str], *, allow_model=True, storytell
     if not _valid_text(transcript, STREAM_TEXT_LIMIT):
         return ""
     compact = re.sub(r'[\s，。？！、,.!?"“”‘’「」]', "", transcript)
+    # Strip only spaces and one affirmative ending for an actual match.
+    # In particular, a quoted request or a trailing question is never consent.
+    words = _request(re.sub(r"[。！.!]$", "", re.sub(r"\s", "", transcript)))
+    if _CHART_TOPIC.search(compact):
+        turn = _TURN_CHAIN.fullmatch(words)
+        chart = "铁链朝" + turn[1] if turn else _CHART_REQUESTS.get(words)
+        return chart if chart and chart in actions else ""
     if conversation and (_TRANSFER.match(transcript) or _DRAFT.search(_request(compact))):
         return ""
 
@@ -335,11 +370,10 @@ def classify(transcript: str, actions: list[str], *, allow_model=True, storytell
         if conversation and storytelling and len(transcript) <= 120 and _can_chat(compact):
             return choose([], {}, _CHAT_PROMPT)
         return ""
-    available = dict.fromkeys(a for a in actions if isinstance(a, str) and a in _WORLD)
+    available = dict.fromkeys(a for a in actions if isinstance(a, str) and a in _MODEL_WORLD)
     commands = [*available, *_COMMON][:64]
     # An embedded or unavailable request must not be reinterpreted as a
     # different action by the model. Keep question marks and inner punctuation.
-    words = _request(re.sub(r"[。！.!]$", "", re.sub(r"\s", "", transcript)))
     if storytelling and ("?" in words or "？" in words or re.search(r"能否|可否|安不安全|该不该|可不可以|能不能", words)):
         return ""
     matches = [cmd for cmd, pattern in _DIRECT.items() if pattern.search(words)]

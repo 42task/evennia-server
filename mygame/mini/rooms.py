@@ -6,6 +6,7 @@ import re
 from math import isfinite
 
 from mini.travelers import AVATARS, COLORS, IDENTITIES
+from world.tide_words import ACTIONS as TIDE_ACTIONS
 
 ROOM_LIMIT = 16 * 1024
 
@@ -32,7 +33,7 @@ _MOVES = tuple(
     for color in "红蓝黄绿"
     for direction in ("左右" if color in "红蓝" else "上下")
 )
-_COMMANDS = _EXITS.union(_MOVES, ("衣色 " + color for color in COLORS), (
+_COMMANDS = _EXITS.union(TIDE_ACTIONS, _MOVES, ("衣色 " + color for color in COLORS), (
     "看", "状态", "背包", "在线", "帮助", "提示", "对话",
     "东", "西", "南", "北", "上", "下", "读 木牌", "看 古井", "爬树",
     "看 掌柜", "看 武器桶", "取武器", "看 石棺", "看 方尖碑",

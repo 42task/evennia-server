@@ -82,18 +82,32 @@ def lobby_profile(raw):
     return profile if valid_traveler(profile) else None
 
 
+def outfit_choice(raw):
+    """An existing traveler can only change the model and personal dye."""
+    if not isinstance(raw, str) or len(raw) > 256:
+        return None
+    try:
+        data = json.loads(raw, object_pairs_hook=unique_fields)
+    except ValueError:
+        return None
+    if (not isinstance(data, dict) or data.keys() != {"avatar", "color"}
+            or data["avatar"] not in AVATARS or data["color"] not in COLORS):
+        return None
+    return data
+
+
 def selected_appearance(traveler):
     """Compose the description here, never from user-supplied free text."""
     head = _HEADS[traveler["avatar"]]
     return f"{head}，身穿{traveler['color']}色的衣服。{choice(_DETAILS)}。"
 
 
-def display_outfit(description, avatar, color):
+def display_outfit(description, avatar, color, *, new_avatar=None):
     """Recolour only our generated sentence. Never rewrite a custom biography."""
     if avatar not in AVATARS or color not in COLORS or not description:
         return description
     outfit, _, detail = description.partition("。")
     head = _HEADS[avatar]
     if detail.removesuffix("。") in _DETAILS and outfit in (f"{head}，身穿{dye}色的衣服" for dye in COLORS):
-        return f"{head}，身穿{color}色的衣服。{detail}"
+        return f"{_HEADS.get(new_avatar, head)}，身穿{color}色的衣服。{detail}"
     return description

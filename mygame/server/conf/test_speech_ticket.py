@@ -243,6 +243,23 @@ class TestSpeechTicket(TestCase):
             self.check(self.callback(self.grant(), command), 403)
         self.resource.handler.data_in.assert_not_called()
 
+    def test_chart_decisions_cannot_be_inferred_by_direct_speech(self):
+        commands = ("展示拓印", "展示口诀", "替她保密", "记下绘图人")
+        self.eye.send_glasses_room(json.dumps({"actions": [*commands, "听海图", "放下海图"]}))
+        for command in commands:
+            self.check(self.callback(self.grant(), command), 403)
+        self.resource.handler.data_in.assert_not_called()
+        for command in ("听海图", "放下海图"):
+            self.check(self.callback(self.grant(), command), 200)
+            self.resource.handler.data_in.assert_called_with(self.eye, text=command)
+
+    def test_chart_speakers_are_private_server_markers_and_keep_the_whole_reply(self):
+        line = "掌柜说：「拿去吧。」\n" + "这是井沿的浪纹。" * 12 + "说「拼海图」。"
+        for flag, speaker in ((None, None), ("tide", None), (True, "tide"), ("share", "tide-share")):
+            self.eye.send_text(line, options={"tide_voice": flag})
+            self.assertEqual(self.eye.messages[-1].get("speaker"), speaker)
+            self.assertEqual(self.eye.messages[-1]["text"], line)
+
     def test_dispatch_uses_normal_limiter_and_invalidates_on_manual_action(self):
         self.eye.send_glasses_room('{"actions":["爬树"]}')
         dispatch = self.grant()

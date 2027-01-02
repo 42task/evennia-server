@@ -17,6 +17,7 @@ own cmdsets by inheriting from them or directly from `evennia.CmdSet`.
 from evennia import default_cmds
 from commands import chinese
 from commands.innkeeper import CmdInnkeeper
+from commands.tide import CmdTide
 from commands.lines import CmdLines
 from commands.parties import PARTY_COMMANDS
 from commands.social import CmdChannel, CmdPage
@@ -39,6 +40,7 @@ class CharacterCmdSet(default_cmds.CharacterCmdSet):
         """
         super().at_cmdset_creation()
         self.add(CmdInnkeeper())
+        self.add(CmdTide())
         for cmd in (
             CmdLines, *PARTY_COMMANDS,
             chinese.CmdGuide, chinese.CmdBuilderDocs, chinese.CmdUnknown, chinese.CmdStatus, chinese.CmdOutfit,

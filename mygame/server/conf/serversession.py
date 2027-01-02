@@ -150,12 +150,14 @@ class ServerSession(BaseServerSession):
         try:
             from world.coast_board import add_line_info
             from world.endings import add_to_snapshot
+            from world.tide_service import add_voice_actions
 
             room = glasses_room(self.puppet)
             if self.account and self.account == self.puppet.account:
                 if room["players"] is not None:
                     add_line_info(self.puppet.location, room)
                 add_to_snapshot(self.puppet, room)
+                add_voice_actions(self.puppet, room)
             packet = json.dumps(room, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
             if len(packet.encode("utf-8")) > ROOM_LIMIT:
                 # An unusually crowded room can exceed the Portal limit. Keep
@@ -206,6 +208,9 @@ class ServerSession(BaseServerSession):
         # Object.msg forwards all extra kwargs as independent wire commands.
         # Consume the internal hint even for clients which did not opt in.
         source = kwargs.pop("coast_story", None)
+        if (self.coast_story_v == 1 and self.protocol_key == "websocket"
+                and (kwargs.get("options") or {}).get("tide_hint")):
+            return  # This client adds its own clue to the original observation.
         value = kwargs.get("text")
         if isinstance(value, (tuple, list)) and value:
             kwargs["text"] = (localize(value[0]), *value[1:])
