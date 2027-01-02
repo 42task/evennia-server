@@ -346,6 +346,71 @@ class TestClassifier(unittest.TestCase):
                     "transcript": phrase, "command": "", "narration": line, "reaction": "wave",
                 })
 
+    @patch("speech.dispatch.http.client.HTTPConnection")
+    def test_game_questions_only_offer_a_private_answer(self, http):
+        ticket = SimpleNamespace(mode="world", dispatch="local-test", actions=["爬树", "读 木牌", "取武器"])
+        line = "老树的枝头，藏着远望海岸的好视野。"
+        self.response.read.return_value = self.reply(f"旁白：{line}#nod")
+        for phrase in ("怎么爬树？", "怎么爬树", "接下来我应该去哪里？", "接下来我应该去哪里",
+                       "去客栈怎么走？", "武器怎么拿", "这座古堡是什么地方", "我应该往哪走",
+                       "爬树？", "取武器？", "我可以爬树吗", "怎么玩这个游戏"):
+            with self.subTest(phrase=phrase):
+                self.client.reset_mock()
+                choice = classify(phrase, ticket.actions, storytelling=True, conversation=True)
+                self.client.request.assert_called_once()
+                system, user = json.loads(self.client.request.call_args.args[2])["messages"]
+                self.assertEqual(user, {"role": "user", "content": phrase})
+                self.assertIn("潮汐神谕", system["content"])
+                self.assertNotIn('"command"', system["content"])
+                packet = result_fields(phrase, choice)
+                self.assertTrue(dispatch.submit(ticket, packet, lambda: False))
+                self.assertEqual(packet, {
+                    "transcript": phrase, "command": "", "narration": line, "reaction": "nod",
+                })
+        http.assert_not_called()
+
+    def test_guide_uses_only_fixed_scenery_and_preserves_direct_actions_and_queries(self):
+        actions = ["爬树", "北边小路", "读 木牌", "秘密测试内容"]
+        self.response.read.return_value = self.reply("旁白：北边小路的尽头，亮着客栈的灯。#wave")
+        choice = classify("接下来我应该去哪里？", actions, storytelling=True, conversation=True)
+        self.assertIn("亮着客栈的灯", choice)
+        prompt = json.loads(self.client.request.call_args.args[2])["messages"][0]["content"]
+        self.assertIn("北边小路已显现", prompt)
+        self.assertNotIn("秘密测试内容", prompt)
+        self.assertEqual(classify("爬树。", actions, storytelling=True, conversation=True), "爬树")
+        self.client.request.assert_called_once()
+        for phrase, response in (("我的血量还有多少", "状态"), ("背包里有什么", "背包"), ("牌子上写着什么", "读 木牌")):
+            self.response.read.return_value = self.reply(response)
+            self.assertEqual(classify(phrase, actions, storytelling=True, conversation=True), response)
+
+    def test_game_questions_never_retry_as_actions_on_rejection_or_timeout(self):
+        phrase = "怎么爬树？"
+        fallback = {"transcript": phrase, "command": "", "reaction": "puzzled",
+                    "narration": "听潮人，潮水还没带来答案，换个问法吧。"}
+        for output in ("爬树", "看", "查询地点", "说 大家好", "旁白：海风来了。#wave\n爬树", "无", None):
+            with self.subTest(output=output):
+                self.client.reset_mock()
+                self.response.read.return_value = self.reply(output)
+                self.client.request.side_effect = TimeoutError() if output is None else None
+                choice = classify(phrase, ["爬树"], storytelling=True, conversation=True)
+                self.client.request.assert_called_once()
+                self.assertEqual(result_fields(phrase, choice), fallback)
+        self.client.reset_mock()
+        choice = classify(phrase, ["爬树"], allow_model=False, storytelling=True, conversation=True)
+        self.assertEqual(result_fields(phrase, choice), fallback)
+        self.client.request.assert_not_called()
+
+    def test_game_questions_require_opt_in_and_do_not_override_private_or_cancelled_input(self):
+        for phrase in ("怎么爬树？", "接下来我应该去哪里？", "去客栈怎么走？"):
+            for story in (False, True):
+                self.assertEqual(classify(phrase, ["爬树"], storytelling=story), "")
+        for phrase in ("掌柜，怎么爬树？", "对大家说，怎么爬树？", "给小白，去客栈怎么走？",
+                       "私信小白，武器怎么拿", "怎么爬树，我的验证码", "怎么爬树，算了", "别爬树，去客栈怎么走",
+                       "怎么爬树然后进店？", "怎么爬树，确认发言", "第二项怎么爬树？"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(classify(phrase, ["爬树", "进店"], storytelling=True, conversation=True), "")
+        self.https.assert_not_called()
+
     def test_oracle_has_a_world_name_but_the_provider_stays_the_same(self):
         for name in ("DeepSeek", "深度求索", "潮汐神谕"):
             self.response.read.return_value = self.reply(f"旁白：我是海风里的{name}。#wave")
@@ -360,13 +425,14 @@ class TestClassifier(unittest.TestCase):
             self.assertIn("潮汐神谕", data["messages"][0]["content"])
 
     def test_conversation_cannot_move_the_player_or_retry_a_failed_answer(self):
+        fallback = "旁白：听潮人，潮水还没带来答案，换个问法吧。#puzzled"
         for output in ("爬树", "看", "查询地点", "说 大家好", "旁白：爬树", "旁白：海风来了。#wave\n爬树", "无"):
             self.client.reset_mock()
             self.response.read.return_value = self.reply(output)
-            self.assertEqual(classify("你好", ["爬树"], storytelling=True, conversation=True), "")
+            self.assertEqual(classify("你好", ["爬树"], storytelling=True, conversation=True), fallback)
             self.client.request.assert_called_once()
         self.client.reset_mock()
-        self.assertEqual(classify("你好", [], allow_model=False, storytelling=True, conversation=True), "")
+        self.assertEqual(classify("你好", [], allow_model=False, storytelling=True, conversation=True), fallback)
         self.client.request.assert_not_called()
 
     def test_conversation_preserves_controls_private_text_and_command_vetoes(self):
