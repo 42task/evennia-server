@@ -192,6 +192,21 @@ class StreamTests(unittest.TestCase):
                 self.assertEqual(headers["Authorization"], "Bearer " + "b"*64)
                 self.assertNotIn("b"*64, str(response))
 
+    def test_glasses_conversation_has_no_action_or_room_delivery(self):
+        self.asr.side_effect = lambda *args: recognize(*args) and "你好"
+        self.match.return_value = "旁白：海风也在向你问好。#wave"
+        token = self.grants.prepare({"subject": "a"*64, "mode": "world",
+                                     "actions": ["爬树"], "dispatch": "b"*64})["token"]
+        with patch("speech.dispatch.http.client.HTTPConnection") as http, self.connect() as ws:
+            self.start(ws, token)
+            ws.send(PCM)
+            self.match.assert_not_called()
+            finish(ws)
+            self.assertEqual(receive(ws), {"type": "final", "transcript": "你好", "command": "",
+                                           "narration": "海风也在向你问好。", "reaction": "wave"})
+            self.match.assert_called_once_with("你好", ["爬树"], storytelling=True, conversation=True)
+            http.assert_not_called()
+
     def test_narration_does_not_dispatch(self):
         line = "连海鸥都听愣了。"
         self.match.return_value = "旁白：" + line + "#laugh"

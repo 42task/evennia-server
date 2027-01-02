@@ -36,7 +36,9 @@ class Ticket:
         options = {}
         if self.dispatch or self.mode in ("unity", "unity_chat"):
             options["storytelling"] = True
-        if self.mode == "unity_chat":
+        # Only server-v1 glasses get a dispatch grant. Their room UI handles
+        # private narration, while older glasses expect transcript/command only.
+        if self.mode == "unity_chat" or (self.mode == "world" and self.dispatch):
             options["conversation"] = True
         return result_fields(transcript, classify(transcript, self.actions, **options))
 

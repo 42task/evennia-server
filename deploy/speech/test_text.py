@@ -382,7 +382,10 @@ class TestClassifier(unittest.TestCase):
                        "五，是谁？", "五。在哪？", "窝在哪里？", "在哪？", "我在这里还可以做点什么",
                        "现在我能干嘛", "现在选中什么", "我的 Rokid ID", "该怎么办", "向前冲安全吗",
                        "爬上去", "装备", "游戏说明", "走一段", "沿链上攀", "地下通道", "序章", "听传闻",
-                       "给海星，小羽", "给木片 小羽", "给木片＝小羽", "动作我在爬树", "邀请小羽去客栈"):
+                       "给海星，小羽", "给木片 小羽", "给木片＝小羽", "动作我在爬树", "邀请小羽去客栈",
+                       "滑动选择", "轻点执行", "双击取消", "重听海图", "打开游戏菜单", "切回声网",
+                       "说话，今晚见", "对大家说，你叫什么名字", "我想对大家说你好", "换线三",
+                       "我现在要怎么办", "听行动", "选择旅人"):
             with self.subTest(phrase=phrase):
                 self.assertEqual(classify(phrase, ["爬树", "读 木牌"], storytelling=True, conversation=True), "")
                 self.assertEqual(self.client.request.call_count, 0)
