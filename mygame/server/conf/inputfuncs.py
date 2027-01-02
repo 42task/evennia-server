@@ -144,6 +144,8 @@ def coast_speech(session, *args, **kwargs):
     """Request a single private turn. Unity confirms actions through normal text input."""
     if session.protocol_key != "websocket" or not session.logged_in or len(args) != 1:
         return
+    if kwargs and (kwargs.keys() != {"conversation"} or type(kwargs["conversation"]) is not bool):
+        return
     from server.conf.websocket_speech import prepare
 
-    prepare(session, args[0])
+    prepare(session, args[0], **kwargs)

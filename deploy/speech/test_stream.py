@@ -34,7 +34,7 @@ class StreamTests(unittest.TestCase):
         self.grants = server.Grants(100)
         self.asr = self.enterContext(patch.object(stream.provider, "transcribe_stream",
                                                   side_effect=recognize))
-        self.match = self.enterContext(patch.object(stream, "classify", return_value="爬树"))
+        self.match = self.enterContext(patch.object(server, "classify", return_value="爬树"))
         service = stream.serve(self.grants, 0)
         self.url = "ws://127.0.0.1:%s" % service.socket.getsockname()[1]
         thread = threading.Thread(target=service.serve_forever, daemon=True)
@@ -150,6 +150,21 @@ class StreamTests(unittest.TestCase):
             self.assertEqual(receive(ws), {"type": "final", "transcript": "我想爬上那棵老树",
                                            "command": "爬树"})
             self.match.assert_called_once_with("我想爬上那棵老树", ["爬树"], storytelling=True)
+            http.assert_not_called()
+
+    def test_unity_chat_can_reply_but_never_dispatches(self):
+        data = {"subject": "a"*64, "mode": "unity_chat", "actions": ["爬树"]}
+        with self.assertRaises(server.Reject):
+            self.grants.prepare({**data, "dispatch": "b"*64})
+        self.asr.side_effect = lambda *args: recognize(*args) and "你好"
+        self.match.return_value = "旁白：海风也在向你问好。#wave"
+        with patch("speech.dispatch.http.client.HTTPConnection") as http, self.connect() as ws:
+            self.start(ws, self.grants.prepare(data)["token"])
+            ws.send(PCM)
+            finish(ws)
+            self.assertEqual(receive(ws), {"type": "final", "transcript": "你好", "command": "",
+                                           "narration": "海风也在向你问好。", "reaction": "wave"})
+            self.match.assert_called_once_with("你好", ["爬树"], storytelling=True, conversation=True)
             http.assert_not_called()
 
     def test_server_action_ack_never_offers_a_command_for_replay(self):

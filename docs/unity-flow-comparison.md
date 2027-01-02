@@ -89,7 +89,7 @@ sequenceDiagram
 
 - **Unity 刷新时机**　首次入场探测快照，支持后通常约每 2 秒查询。发送指令后将查询安排在约 0.4 秒后，识别到爬树发现文本时可提前查询。旧服没有快照时可回退到文字解析。
 - **AIUI 刷新时机**　由服务器在入场后发布首份快照，随后约每 2 秒检查变化。Portal 的 `poll` 有消息即返回，空闲时最多等待 12 秒。手动提交成功只说明网关已接收。
-- **语音差异**　Unity 可用 Android 系统识别，也可开启声网识别。沙盘保留本地操作与确认流程。AIUI 的 `server-v1` 模式允许语音服务在授权范围内直接提交，眼镜收到 `submitted` 后不再重发。
+- **语音差异**　Unity 使用声网识别，自由探索时可和旁白私下聊天，菜单与草稿只请求转写。沙盘保留本地操作与确认流程。AIUI 的 `server-v1` 模式允许语音服务在授权范围内直接提交，眼镜收到 `submitted` 后不再重发。
 
 交互依据见 [CoastClient.Execute](https://github.com/gdgeek/StormCoast/blob/8e60ec03bb4d263b958415d3309d8056a1c28ae8/StormCoast/Assets/Scripts/CoastClient.cs#L395-L421)、[刷新调度](https://github.com/gdgeek/StormCoast/blob/8e60ec03bb4d263b958415d3309d8056a1c28ae8/StormCoast/Assets/Scripts/CoastClient.cs#L637-L651)、[TreeLookout.cs](https://github.com/gdgeek/StormCoast/blob/8e60ec03bb4d263b958415d3309d8056a1c28ae8/StormCoast/Assets/Scripts/TreeLookout.cs#L37-L97)、[CoastSpeech.cs](https://github.com/gdgeek/StormCoast/blob/8e60ec03bb4d263b958415d3309d8056a1c28ae8/StormCoast/Assets/Scripts/CoastSpeech.cs#L232-L266)、[爬树判定](../mygame/world/tutorial/objects.py)、[眼镜快照](../mygame/server/conf/serversession.py)和[语音协议](../deploy/speech/README.md)。
 
@@ -111,8 +111,8 @@ sequenceDiagram
     participant E as Evennia 游戏服
     participant S as 私人语音服务
     participant G as AIUI 眼镜
-    U->>E: coast_speech 和本轮请求编号
-    E->>S: 授权本人当前动作，使用 unity 模式
+    U->>E: coast_speech、本轮请求编号及 conversation
+    E->>S: 自由探索用 unity_chat，菜单和草稿用 control，旧版用 unity
     E-->>U: 一次性语音票据
     U->>S: 声网流式识别，松手后等待定稿
     S-->>U: 转写、DeepSeek 候选动作或私人旁白

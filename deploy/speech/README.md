@@ -15,7 +15,7 @@
 | `STORM_SPEECH` | 设为 `1` 启用。默认关闭，未设置时眼镜使用系统识别 |
 | `AGORA_APP_ID`、`AGORA_APP_CERTIFICATE` | 同一声网项目的应用 ID 和证书。项目需支持 RTC、对话式 AI 引擎和凤鸣 ASR |
 | `AGORA_CUSTOMER_ID`、`AGORA_CUSTOMER_SECRET` | 可选。成对配置时使用 Basic 认证调用 Agent REST API。均留空时使用 Token 认证。仅设置一项会停止语音服务 |
-| `DEEPSEEK_API_KEY` | 复用 Evennia 已配置的 DeepSeek 密钥，使用 deepseek-flash 匹配口语。未配置时保留直接规则 |
+| `DEEPSEEK_API_KEY` | 复用 Evennia 已配置的 DeepSeek 密钥，使用 deepseek-flash 匹配口语和生成私人回答。未配置时保留直接规则 |
 | `DEEPSEEK_DAILY_LIMIT` | NPC 对话的日限额。设为 0 时同时暂停语音的模型请求。正数时语音按下方语音轮次单独计费和限流 |
 | `STORM_SPEECH_DAILY_LIMIT` | 流式和整段上传共享限额，同一语音进程默认每天接受 300 轮已授权语音。按 UTC 日期计算，进程重启清零。超额后退回系统识别。此限制不能代替供应商账户的费用管理 |
 
@@ -37,9 +37,17 @@ Agent 的 `llm.output_modalities=["audio"]` 配合同域 `POST /mud/speech/agent
 
 ## Unity 私人语音
 
-在 Unity 的 CoastClient 组件启用 `useServerSpeech` 后，进入世界并按住 O 使用声网识别，菜单语音仍使用 Android 系统识别。录音期间向同域 `/mud/speech/stream` 发送单声道 16 kHz PCM。只有在发送 start 前握手失败，才在松手后向 `/mud/speech/turn` 上传一次 WAV。取消无法撤回已上传的声音。
+在 Unity 的 CoastClient 组件启用 `useServerSpeech` 后，进入世界并按住确认键使用声网识别。录音期间向同域 `/mud/speech/stream` 发送单声道 16 kHz PCM。只有在发送 start 前握手失败，才在松手后向 `/mud/speech/turn` 上传一次 WAV。取消无法撤回已上传的声音。
 
-Unity 通过已登录的 WebSocket 发送 `coast_speech` 和 32 位小写十六进制请求编号。Evennia Server 核对角色归属，生成匿名限额标识，从真实房间选择动作，并向回环地址的 `/prepare` 申请 `unity` 模式票据。客户端只收到本轮编号和一次性票据或错误码。该模式支持 DeepSeek 和私人旁白，无权直接提交动作。候选建议由玩家确认，正常指令继续走沙盘的操作规则。两端使用同一语音进程、配额和服务端密钥。
+Unity 通过已登录的 WebSocket 发送 `coast_speech` 和 32 位小写十六进制请求编号。Evennia Server 核对角色归属，生成匿名限额标识，向回环地址的 `/prepare` 申请一次性票据。客户端只收到本轮编号和票据或错误码。Unity 票据均无权直接提交动作，操作仍由沙盘核对。每轮独立读取 `conversation` 布尔参数。
+
+| 客户端参数 | 内部模式 | 用途 |
+| --- | --- | --- |
+| `{"conversation":true}` | `unity_chat` | 自由探索，支持当前房间的行动、查询和私人闲聊 |
+| `{"conversation":false}` | `control` | 菜单、NPC 输入、发言草稿、待确认等，只转写，不调用匹配模型 |
+| `{}` | `unity` | 旧客户端保留原有动作匹配和游戏旁白 |
+
+客户端和服务器都更新后，在自由探索中说「你好」或「你能听见我说话吗」。普通闲聊只把本轮定稿交给 DeepSeek，不附带角色、历史和行动清单。回答沿用 `narration`，`command` 为空，仅本人可见和听见。没有有效回答时保留转写，不重试、不转问掌柜。可用「房间发言」再说「你好」检查草稿仍需确认。只有识别、没有回答时，检查票据模式、`DEEPSEEK_API_KEY` 和 `DEEPSEEK_DAILY_LIMIT`，避免记录票据和转写内容。
 
 同房通话独立使用 WHIP，需另外设置 `ROKID_VOICE_ROOM=1`、`AGORA_WHIP_BASE_URL` 和声网项目凭据。打开 Unity 的 `enableRoomVoice` 和 AIUI 的 `ROOM_VOICE_ENABLED` 才显示相应入口。
 

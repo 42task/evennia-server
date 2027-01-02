@@ -206,6 +206,13 @@ class TicketTests(unittest.TestCase):
                 self.assertEqual(result, {"transcript": "我想上树", "command": "",
                                           "narration": "风吹走了你的帽子。", "reaction": "shake_head"})
                 post("/turn", clip, 401, unity["token"])
+                chat = post("/prepare", {**self.data, "mode":"unity_chat"}, 200)
+                stt.return_value = "你好"
+                match.return_value = "旁白：海风也在向你问好。#wave"
+                result = post("/turn", clip, 200, chat["token"])
+                match.assert_called_with("你好", ["爬树"], storytelling=True, conversation=True)
+                self.assertEqual(result, {"transcript": "你好", "command": "",
+                                          "narration": "海风也在向你问好。", "reaction": "wave"})
                 stt.return_value = ""
                 post("/turn", clip, 422, post("/prepare", self.data, 200)["token"])
                 stt.side_effect = TimeoutError("no details may escape")

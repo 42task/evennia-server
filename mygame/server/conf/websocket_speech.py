@@ -14,7 +14,7 @@ from server.conf.mini_portal import SPEECH_MANUAL, SPEECH_WORKERS, _prepare_spee
 _pending = set()
 
 
-def prepare(session, nonce):
+def prepare(session, nonce, *, conversation=None):
     if not isinstance(nonce, str) or not re.fullmatch("[0-9a-f]{32}", nonce):
         return
     actor = session.get_puppet()
@@ -36,7 +36,12 @@ def prepare(session, nonce):
         return reply(error="rate")
     recent.append(now)
     location = actor.location
-    actions = [a for a in glasses_room(actor)["actions"] if a not in SPEECH_MANUAL]
+    # Menus and drafts need a transcript only. Older clients omit the flag.
+    if conversation is False:
+        mode, actions = "control", []
+    else:
+        mode = "unity_chat" if conversation is True else "unity"
+        actions = [a for a in glasses_room(actor)["actions"] if a not in SPEECH_MANUAL]
     subject = salted_hmac("storm.unity.speech", str(owner), algorithm="sha256").hexdigest()
 
     def done(token):
@@ -51,4 +56,4 @@ def prepare(session, nonce):
 
     _pending.add(owner)
     # Only anonymous quota identity and the server's action list leave the reactor.
-    threads.deferToThread(_prepare_speech, subject, "unity", actions).addBoth(done)
+    threads.deferToThread(_prepare_speech, subject, mode, actions).addBoth(done)

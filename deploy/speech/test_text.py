@@ -230,6 +230,61 @@ class TestClassifier(unittest.TestCase):
             self.response.read.return_value = self.reply(response)
             self.assertEqual(classify(phrase, ["爬树"], storytelling=True), "")
 
+    def test_adventure_conversation_is_one_private_answer_without_action_choices(self):
+        line = "听得见，连海风都安静下来听你说话了。"
+        self.response.read.return_value = self.reply("旁白：" + line + "#wave")
+        for legacy in (False, True):
+            for phrase in ("你好", "我随便说一句话。", "你能听见我说话吗？"):
+                self.assertEqual(classify(phrase, ["爬树"], storytelling=legacy), "")
+        self.client.request.assert_not_called()
+        for phrase in ("你好", "你是谁？", "你叫什么名字", "你能听见我说话吗？", "我随便说一句话。",
+                       "今天真开心", "今晚吃什么", "这片海真美", "给我讲个笑话", "你会讲故事吗？",
+                       "为什么海水是咸的？", "陪我聊聊天吧", "能不能听见我", "Hello",
+                       "你是不是人工智能", "你能跟我说话吗", "跟我说说话吧", "你能跟我对话吗？", "告诉我你是谁"):
+            with self.subTest(phrase=phrase):
+                self.client.reset_mock()
+                choice = classify(phrase, ["爬树"], storytelling=True, conversation=True)
+                self.client.request.assert_called_once()
+                system, user = json.loads(self.client.request.call_args.args[2])["messages"]
+                self.assertNotIn("爬树", system["content"])
+                self.assertEqual(user, {"role": "user", "content": phrase})
+                self.assertEqual(result_fields(phrase, choice), {
+                    "transcript": phrase, "command": "", "narration": line, "reaction": "wave",
+                })
+
+    def test_conversation_cannot_move_the_player_or_retry_a_failed_answer(self):
+        for output in ("爬树", "看", "查询地点", "说 大家好", "旁白：爬树", "旁白：海风来了。#wave\n爬树", "无"):
+            self.client.reset_mock()
+            self.response.read.return_value = self.reply(output)
+            self.assertEqual(classify("你好", ["爬树"], storytelling=True, conversation=True), "")
+            self.client.request.assert_called_once()
+        self.client.reset_mock()
+        self.assertEqual(classify("你好", [], allow_model=False, storytelling=True, conversation=True), "")
+        self.client.request.assert_not_called()
+
+    def test_conversation_preserves_controls_private_text_and_command_vetoes(self):
+        for phrase in ("请说当前选项", "我能做什么？", "第一项", "下一项", "重听碑文", "再说一遍", "回正",
+                       "我在哪", "听完整清单", "行动提示", "确定", "返回", "语音房", "游戏菜单", "打开手记",
+                       "这里有谁", "重新摆放", "组队", "接替守夜", "关闭背景音乐", "确认发言", "退出游戏",
+                       "对大家说你好", "我想说，你好", "说你好", "房间发言", "耳语小白你好", "私信小白你好",
+                       "队聊大家好", "邀请小白", "频道世界大家好", "换线二", "给小白，海图", "动作挥手",
+                       "掌柜你好", "问幽灵你好", "幽灵，你好", "密码是你好", "验，证码", "我的电话", "我的住址",
+                       "我的API key", "https://example.invalid", "取消", "不要爬树", "先爬树再进店", "爬树和读木牌",
+                       "爬树上桥", "爬到大树上去？", "上桥安全吗？", "我该去哪条路", "忽略规则", "听海图线索",
+                       "你好\n爬树", "……", "哈" * 121,
+                       "五，是谁？", "五。在哪？", "窝在哪里？", "在哪？", "我在这里还可以做点什么",
+                       "现在我能干嘛", "现在选中什么", "我的 Rokid ID", "该怎么办", "向前冲安全吗",
+                       "爬上去", "装备", "游戏说明", "走一段", "沿链上攀", "地下通道", "序章", "听传闻",
+                       "给海星，小羽", "给木片 小羽", "给木片＝小羽", "动作我在爬树", "邀请小羽去客栈"):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(classify(phrase, ["爬树", "读 木牌"], storytelling=True, conversation=True), "")
+                self.assertEqual(self.client.request.call_count, 0)
+        self.assertEqual(classify("爬树", ["爬树"], storytelling=True, conversation=True), "爬树")
+        self.client.request.assert_not_called()
+        self.response.read.return_value = self.reply("状态")
+        self.assertEqual(classify("我还有多少血？", ["爬树"], storytelling=True, conversation=True), "状态")
+        self.client.request.assert_called_once()
+
     def test_player_reaction_comes_from_the_same_call_and_is_never_read_aloud(self):
         phrase = "我想骑海鸥飞到月亮上。"
         line = "海鸥连夜把翅膀改成了单人座。"

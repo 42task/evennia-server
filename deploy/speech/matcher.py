@@ -22,11 +22,13 @@ def _serve(link):
     with link:
         while True:
             try:
-                transcript, actions, storytelling = json.loads(link.recv_bytes(32768))
-                if (not isinstance(storytelling, bool) or not isinstance(actions, list) or len(actions) > 64
+                transcript, actions, storytelling, conversation = json.loads(link.recv_bytes(32768))
+                if (not isinstance(storytelling, bool) or not isinstance(conversation, bool)
+                        or (conversation and not storytelling)
+                        or not isinstance(actions, list) or len(actions) > 64
                         or not all(isinstance(a, str) and len(a) <= 80 for a in actions)):
                     return
-                command = text.classify(transcript, actions, storytelling=storytelling)
+                command = text.classify(transcript, actions, storytelling=storytelling, conversation=conversation)
                 link.send_bytes(command.encode("utf-8"))
             except (EOFError, OSError, ValueError, TypeError, RecursionError):
                 return
@@ -63,21 +65,25 @@ def _discard_late_reply(link):
         _links.put(link)
 
 
-def classify(transcript, actions, *, storytelling=False):
+def classify(transcript, actions, *, storytelling=False, conversation=False):
+    def local():
+        # The RTC environment has no model key. Direct rules remain available.
+        return text.classify(transcript, actions, allow_model=False,
+                             storytelling=storytelling, conversation=conversation)
+
     try:
         link = _links.get_nowait()
     except Empty:
-        # The RTC environment has no model key. Direct rules remain available.
-        return text.classify(transcript, actions, allow_model=False, storytelling=storytelling)
+        return local()
     try:
-        data = json.dumps([transcript, actions, storytelling], ensure_ascii=False).encode()
+        data = json.dumps([transcript, actions, storytelling, conversation], ensure_ascii=False).encode()
         link.send_bytes(data)
         if not link.poll(_WAIT_SECONDS):
             Thread(target=_discard_late_reply, args=(link,), daemon=True).start()
-            return text.classify(transcript, actions, allow_model=False, storytelling=storytelling)
+            return local()
         result = link.recv_bytes(256).decode()
     except (OSError, EOFError, ValueError):
         link.close()
-        return text.classify(transcript, actions, allow_model=False, storytelling=storytelling)
+        return local()
     _links.put(link)
     return result

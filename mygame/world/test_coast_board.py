@@ -474,3 +474,32 @@ class TestCoastBoard(test_rooms.TestGlassesRooms):
         self.send("踏上吊桥")
         task.callback("d" * 64)
         session.data_out.assert_not_called()
+
+    @patch.dict("os.environ", {"STORM_SPEECH": "1"})
+    @patch("server.conf.websocket_speech.threads.deferToThread")
+    def test_unity_speech_conversation_is_opt_in_per_turn(self, defer):
+        from twisted.internet.defer import succeed
+
+        session = Mock(protocol_key="websocket", logged_in=True, account=self.eye.account)
+        session.get_puppet.return_value = self.eye.puppet
+        nonce = "3" * 32
+        for invalid in (None, 0, 1, "true", "false", [], {}):
+            coast_speech(session, nonce, conversation=invalid)
+        coast_speech(session, nonce, conversation=True, actions=["重新开始"])
+        defer.assert_not_called()
+
+        defer.side_effect = lambda *args: succeed("a" * 64)
+        for kwargs, expected in (({"conversation": True}, "unity_chat"),
+                                 ({"conversation": False}, "control"), ({}, "unity")):
+            with self.subTest(mode=expected):
+                defer.reset_mock()
+                coast_speech(session, nonce, **kwargs)
+                defer.assert_called_once()
+                _, _, mode, actions = defer.call_args.args
+                self.assertEqual(mode, expected)
+                self.assertEqual(defer.call_args.kwargs, {})
+                if mode == "control":
+                    self.assertEqual(actions, [])
+                else:
+                    self.assertIn("爬树", actions)
+                    self.assertNotIn("放弃", actions)

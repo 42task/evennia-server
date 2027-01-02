@@ -13,6 +13,21 @@ from speech import matcher
 
 
 class MatcherTests(unittest.TestCase):
+    def test_conversation_reaches_supervisor_and_falls_back_without_model(self):
+        line = "旁白：海风也在向你问好。#wave"
+        with patch.object(matcher, "_links", SimpleQueue()), \
+                patch.object(matcher.text, "classify", return_value=line) as classify:
+            with matcher.channels() as fds:
+                # Duplicate the client descriptor just as a worker subprocess would.
+                with matcher.Connection(os.dup(fds[0])) as client:
+                    matcher._links.put(client)
+                    self.assertEqual(matcher.classify("你好", ["爬树"], storytelling=True, conversation=True), line)
+                    classify.assert_called_once_with("你好", ["爬树"], storytelling=True, conversation=True)
+                    self.assertIs(matcher._links.get_nowait(), client)
+            classify.return_value = ""
+            self.assertEqual(matcher.classify("你好", ["爬树"], storytelling=True, conversation=True), "")
+            classify.assert_called_with("你好", ["爬树"], allow_model=False, storytelling=True, conversation=True)
+
     def test_isolated_worker_matches_concurrent_turns(self):
         runtime = Path(__file__).resolve().parents[1] / "runtime"
         with patch.object(sys, "path", [str(runtime), *sys.path]):

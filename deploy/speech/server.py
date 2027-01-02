@@ -29,6 +29,17 @@ class Ticket:
     actions: list
     dispatch: str | None = None
 
+    def result(self, transcript):
+        """Apply the same server-selected mode to stream and WAV finals."""
+        if self.mode == "control":
+            return result_fields(transcript, "")
+        options = {}
+        if self.dispatch or self.mode in ("unity", "unity_chat"):
+            options["storytelling"] = True
+        if self.mode == "unity_chat":
+            options["conversation"] = True
+        return result_fields(transcript, classify(transcript, self.actions, **options))
+
 
 def admission():
     # The isolated RTC worker has no access to the game or database environment.
@@ -90,7 +101,7 @@ class Grants:
                                       or not re.fullmatch("[0-9a-f]{64}", grant)):
             raise Reject(400)
         if (not isinstance(subject, str) or not re.fullmatch("[0-9a-f]{64}", subject)
-                or mode not in ("control", "world", "unity") or not isinstance(actions, list)
+                or mode not in ("control", "world", "unity", "unity_chat") or not isinstance(actions, list)
                 or (mode == "control" and actions) or len(actions) > 64
                 or not all(isinstance(a, str) and a.isprintable() and 0 < len(a) <= 80 for a in actions)):
             raise Reject(400)
@@ -192,9 +203,7 @@ class Handler(BaseHTTPRequestHandler):
                 raise Reject(503) from None
             if self.cancelled() or not transcript:
                 raise Reject(422)
-            options = {"storytelling": True} if ticket.dispatch or ticket.mode == "unity" else {}
-            command = classify(transcript, ticket.actions, **options) if ticket.mode in ("world", "unity") else ""
-            result = result_fields(transcript, command)
+            result = ticket.result(transcript)
             if not dispatch.submit(ticket, result, self.cancelled):
                 raise Reject(409)
             return result

@@ -11,8 +11,7 @@ from websockets.protocol import State
 from websockets.sync.server import serve as listen
 
 from speech import dispatch, provider
-from speech.matcher import classify
-from speech.text import STREAM_TEXT_LIMIT, _valid_text, result_fields
+from speech.text import STREAM_TEXT_LIMIT, _valid_text
 
 
 FRAME_LIMIT = 32768
@@ -120,10 +119,9 @@ class Turn:
                 while not self.drained and not self.cancelled():
                     self.read(.1)
                 return
-            options = {"storytelling": True} if ticket.dispatch or ticket.mode == "unity" else {}
-            command = classify(text, ticket.actions, **options) if ticket.mode in ("world", "unity") else ""
+            result = ticket.result(text)
             if not self.cancelled():
-                self.result = {"type": "final", **result_fields(text, command)}
+                self.result = {"type": "final", **result}
         except Exception:
             # A classifier failure doesn't indicate a speech provider outage.
             pass
