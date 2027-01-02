@@ -252,6 +252,19 @@ class TestClassifier(unittest.TestCase):
                     "transcript": phrase, "command": "", "narration": line, "reaction": "wave",
                 })
 
+    def test_oracle_has_a_world_name_but_the_provider_stays_the_same(self):
+        for name in ("DeepSeek", "深度求索", "潮汐神谕"):
+            self.response.read.return_value = self.reply(f"旁白：我是海风里的{name}。#wave")
+            phrase = "你叫什么名字？"
+            choice = classify(phrase, ["爬树"], storytelling=True, conversation=True)
+            packet = result_fields(phrase, choice)
+            self.assertEqual(packet["narration"], "我是海风里的潮汐神谕。")
+            self.assertEqual(packet["command"], "")
+            self.assertEqual(packet["reaction"], "wave")
+            data = json.loads(self.client.request.call_args.args[2])
+            self.assertEqual(data["model"], "deepseek-flash")
+            self.assertIn("潮汐神谕", data["messages"][0]["content"])
+
     def test_conversation_cannot_move_the_player_or_retry_a_failed_answer(self):
         for output in ("爬树", "看", "查询地点", "说 大家好", "旁白：爬树", "旁白：海风来了。#wave\n爬树", "无"):
             self.client.reset_mock()

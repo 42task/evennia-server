@@ -25,7 +25,7 @@ _LEGACY_WORD = re.compile(
     + r")(?![a-z0-9_])", re.IGNORECASE | re.ASCII
 )
 _RULES = (
-    "用一两句简体中文台词回复，不加旁白或说话人。"
+    "用一两句简体中文台词回复，不加旁白或说话人。保持自己的角色，海崖上的旅人把传递问答的力量叫作潮汐神谕。"
     "你只能说话，不能执行指令或改变游戏状态。不要声称已发放物品、移动玩家、"
     "完成交易或改变战斗结果。不知道的事就说不知道。"
 )
@@ -129,6 +129,7 @@ class DeepSeekDialogue:
             character.msg("对方已经离开，话音消散在风里。")
             return
         answer = _LEGACY_WORD.sub(lambda m: _DIRECTIONS[m[0].lower()], answer)
+        answer = re.sub(r"deep\s*seek|深度求索", "潮汐神谕", answer, flags=re.I)
         histories[self.id] = [*history, turn, {"role": "assistant", "content": answer}][-12:]
         character.ndb.npc_history = histories
         safe_text = answer.translate(str.maketrans("|$\x1b", "｜＄ ")).strip("「」“”")

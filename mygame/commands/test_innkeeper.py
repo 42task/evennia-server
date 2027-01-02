@@ -60,6 +60,18 @@ class TestInnkeeper(EvenniaCommandTest):
         self.ask("还记得我吗？")
         self.assertEqual([m["role"] for m in self.last_messages()], ["system", "user"])
 
+    def test_oracle_name_in_help_and_replies_preserves_player_words(self):
+        from commands.chinese import HELP
+
+        for notice in (HELP["掌柜"], self.call(CmdInnkeeper(), "")):
+            self.assertIn("潮汐神谕的云端服务", notice)
+            self.assertIn("最近六轮对话", notice)
+            self.assertNotIn("深度求索", notice)
+        ensure_innkeeper()
+        self.reply.side_effect = lambda *_: succeed("这里的人称它为DeepSeek。")
+        self.assertIn("这里的人称它为潮汐神谕。", self.ask("深度求索是什么？"))
+        self.assertEqual(self.last_messages()[-1]["content"], "深度求索是什么？")
+
     def test_single_pending_request_per_character(self):
         ensure_innkeeper()
         pending = Deferred()

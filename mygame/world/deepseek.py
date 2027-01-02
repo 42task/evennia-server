@@ -78,20 +78,20 @@ def _request(messages, key):
                 raise ChatError("智能对话暂时不可用，请稍后再试。")
             errors = {
                 401: "密钥验证失败，请重新运行「配置掌柜密钥.command」。",
-                402: "深度求索账户余额不足，请在开放平台检查账户余额。",
-                403: "当前密钥没有调用权限，请检查 深度求索账户。",
+                402: "潮汐神谕的云端服务余额不足，请检查服务账户。",
+                403: "当前密钥没有调用权限，请检查潮汐神谕的云端服务账户。",
                 429: "请求太频繁，请稍候再和掌柜说话。",
             }
-            raise ChatError(errors.get(response.status, f"深度求索暂时无法回复（状态码 {response.status}）。"))
+            raise ChatError(errors.get(response.status, f"潮汐神谕暂时无法回复（状态码 {response.status}）。"))
         data = json.loads(response.read(65536))
         content = data["choices"][0]["message"]["content"]
         if not isinstance(content, str) or not content.strip():
             raise ChatError("对方没能答上来，请换个问法。")
         return " ".join(content.split())[:450]
     except (OSError, HTTPException):
-        raise ChatError("暂时连不上深度求索，请检查网络后重试。") from None
+        raise ChatError("潮汐神谕的声音被海风盖住了，请稍后再试。") from None
     except (ValueError, KeyError, IndexError, TypeError):
-        raise ChatError("深度求索返回的内容无法读取，请稍后再试。") from None
+        raise ChatError("潮汐神谕的回音模糊不清，请稍后再试。") from None
     finally:
         conn.close()
 
